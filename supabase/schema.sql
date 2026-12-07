@@ -1,7 +1,7 @@
 -- ============================================================================
 -- Supabase PostgreSQL Schema & RPC for SIMA Pharmacy Management System
 -- Includes Tables, Constraints, FEFO Partial Indexes, Checkout RPC & Seed Data
--- 
+-- ============================================================================
 
 -- Drop previous tables if existing
 DROP FUNCTION IF EXISTS checkout_sale(JSONB);
