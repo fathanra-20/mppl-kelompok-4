@@ -9,7 +9,7 @@ DROP TABLE IF EXISTS stock_mutations CASCADE;
 DROP TABLE IF EXISTS transaction_batch_allocations CASCADE;
 DROP TABLE IF EXISTS racikan_ingredients CASCADE;
 DROP TABLE IF EXISTS transaction_items CASCADE;
-DROP TABLE IF EXISTS transactions CASCADE;
+DROP TABLE IF EXISTS transactions CASCADE
 DROP TABLE IF EXISTS product_batches CASCADE;
 DROP TABLE IF EXISTS product_units CASCADE;
 DROP TABLE IF EXISTS products CASCADE;
