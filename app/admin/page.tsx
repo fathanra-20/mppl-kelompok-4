@@ -1,0 +1,2120 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ShieldCheck,
+  LayoutDashboard,
+  Pill,
+  Receipt,
+  History,
+  Users,
+  TrendingUp,
+  ShoppingBag,
+  Package,
+  AlertTriangle,
+  Plus,
+  PackagePlus,
+  SlidersHorizontal,
+  Search,
+  Eye,
+  UserPlus,
+  Pencil,
+  Power,
+  X,
+  CheckCircle2,
+  AlertCircle,
+  RefreshCw,
+  Trash2,
+  Calendar,
+} from "lucide-react";
+import {
+  getProducts,
+  getTransactions,
+  getStockMutations,
+  getUsers,
+  createProductWithUnits,
+  addProductBatch,
+  adjustBatchStock,
+  createUser,
+  updateUser,
+  toggleUserStatus,
+} from "@/lib/db";
+import type {
+  Product,
+  TransactionRecord,
+  StockMutationRecord,
+  StockMutationType,
+  AppUser,
+  UserRole,
+  CreateProductUnitInput,
+} from "@/lib/types";
+import { formatRupiah, formatStockHierarchy, getExpiryStatus } from "@/lib/utils";
+import { useAuth } from "@/components/AuthProvider";
+import { ReceiptModal } from "@/components/ReceiptModal";
+
+type AdminTab = "overview" | "products" | "transactions" | "mutations" | "staff";
+
+const CATEGORIES = [
+  "Analgesik & Antipiretik",
+  "Antibiotik",
+  "Batuk & Flu",
+  "Antihistamin",
+  "Vitamin & Suplemen",
+  "Obat Lambung",
+  "Obat Bebas",
+  "Lainnya",
+];
+
+function formatDateTimeID(iso: string): string {
+  return new Date(iso).toLocaleString("id-ID", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function getMutationBadge(type: StockMutationType): { label: string; className: string } {
+  switch (type) {
+    case "PURCHASE_RECEIPT":
+      return {
+        label: "RESTOK MASUK",
+        className: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
+      };
+    case "SALE":
+      return {
+        label: "PENJUALAN",
+        className: "bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/30",
+      };
+    case "SALE_RACIKAN":
+      return {
+        label: "RACIKAN (BOM)",
+        className: "bg-indigo-500/10 text-indigo-700 dark:text-indigo-400 border-indigo-500/30",
+      };
+    case "ADJUSTMENT_IN":
+      return {
+        label: "OPNAME (+)",
+        className: "bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/30",
+      };
+    case "ADJUSTMENT_OUT":
+      return {
+        label: "OPNAME (-)",
+        className: "bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/30",
+      };
+  }
+}
+
+function getRoleBadge(role: UserRole): string {
+  switch (role) {
+    case "ADMIN":
+      return "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30";
+    case "APOTEKER":
+      return "bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/30";
+    case "KASIR":
+      return "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30";
+  }
+}
+
+export default function AdminDashboardPage() {
+  const { user: currentUser } = useAuth();
+  const [activeTab, setActiveTab] = useState<AdminTab>("overview");
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const [products, setProducts] = useState<Product[]>([]);
+  const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
+  const [mutations, setMutations] = useState<StockMutationRecord[]>([]);
+  const [staffList, setStaffList] = useState<AppUser[]>([]);
+
+  const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
+
+  // Filters
+  const [productSearch, setProductSearch] = useState("");
+  const [txSearch, setTxSearch] = useState("");
+  const [txPaymentFilter, setTxPaymentFilter] = useState<"ALL" | "TUNAI" | "QRIS" | "TRANSFER">("ALL");
+  const [mutSearch, setMutSearch] = useState("");
+  const [mutTypeFilter, setMutTypeFilter] = useState<"ALL" | StockMutationType>("ALL");
+
+  // Modals state
+  const [receiptTx, setReceiptTx] = useState<TransactionRecord | null>(null);
+  const [isAddProductOpen, setIsAddProductOpen] = useState(false);
+  const [isRestockOpen, setIsRestockOpen] = useState(false);
+  const [isOpnameOpen, setIsOpnameOpen] = useState(false);
+  const [isAddStaffOpen, setIsAddStaffOpen] = useState(false);
+  const [editingStaff, setEditingStaff] = useState<AppUser | null>(null);
+
+  // Form: New Product
+  const [newSku, setNewSku] = useState("");
+  const [newName, setNewName] = useState("");
+  const [newCategory, setNewCategory] = useState(CATEGORIES[0]);
+  const [newBaseUnit, setNewBaseUnit] = useState("TABLET");
+  const [newMinStock, setNewMinStock] = useState(50);
+  const [newUnits, setNewUnits] = useState<CreateProductUnitInput[]>([
+    { unit_name: "TABLET", conversion_factor: 1, price: 1000, is_base_unit: true },
+    { unit_name: "STRIP", conversion_factor: 10, price: 9500, is_base_unit: false },
+  ]);
+  const [includeInitBatch, setIncludeInitBatch] = useState(true);
+  const [initBatchNumber, setInitBatchNumber] = useState("");
+  const [initExpiryDate, setInitExpiryDate] = useState("2027-06-30");
+  const [initStockQty, setInitStockQty] = useState(100);
+
+  // Form: Restock Batch FEFO
+  const [restockProductId, setRestockProductId] = useState<number>(0);
+  const [restockBatchNumber, setRestockBatchNumber] = useState("");
+  const [restockExpiry, setRestockExpiry] = useState("2027-09-30");
+  const [restockQty, setRestockQty] = useState(100);
+  const [restockNotes, setRestockNotes] = useState("");
+
+  // Form: Stock Opname
+  const [opnameProductId, setOpnameProductId] = useState<number>(0);
+  const [opnameBatchId, setOpnameBatchId] = useState<number>(0);
+  const [opnameType, setOpnameType] = useState<"ADJUSTMENT_IN" | "ADJUSTMENT_OUT">("ADJUSTMENT_OUT");
+  const [opnameQty, setOpnameQty] = useState(1);
+  const [opnameNotes, setOpnameNotes] = useState("");
+
+  // Form: Staff Create / Edit
+  const [staffName, setStaffName] = useState("");
+  const [staffEmail, setStaffEmail] = useState("");
+  const [staffPassword, setStaffPassword] = useState("");
+  const [staffRole, setStaffRole] = useState<UserRole>("KASIR");
+  const [staffShift, setStaffShift] = useState("Shift Pagi");
+
+  const [submitting, setSubmitting] = useState(false);
+
+  const showToast = useCallback((type: "success" | "error", message: string) => {
+    setToast({ type, message });
+    setTimeout(() => {
+      setToast((prev) => (prev?.message === message ? null : prev));
+    }, 4500);
+  }, []);
+
+  const loadAllData = useCallback(async (isManualRefresh = false) => {
+    if (isManualRefresh) setRefreshing(true);
+    try {
+      const [prodData, txData, mutData, userData] = await Promise.all([
+        getProducts(),
+        getTransactions(),
+        getStockMutations(),
+        getUsers(),
+      ]);
+      setProducts(prodData);
+      setTransactions(txData);
+      setMutations(mutData);
+      setStaffList(userData);
+    } catch (err) {
+      console.error("Failed loading admin dashboard data:", err);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAllData();
+  }, [loadAllData]);
+
+  // ============================================================================
+  // DERIVED KPI & OVERVIEW ANALYTICS
+  // ============================================================================
+  const overviewStats = useMemo(() => {
+    const totalRevenue = transactions.reduce((sum, tx) => sum + tx.total_amount, 0);
+    const totalTransactions = transactions.length;
+    const totalSku = products.length;
+    const totalBaseUnits = products.reduce((sum, p) => sum + p.total_stock_base, 0);
+
+    let criticalOrExpiredBatches = 0;
+    let warningBatches = 0;
+    let lowStockProducts = 0;
+
+    const priorityAlerts: Array<{
+      product: Product;
+      reason: string;
+      severity: "EXPIRED" | "CRITICAL" | "WARNING" | "LOW";
+      batchNumber?: string;
+      expiryDate?: string;
+      stock?: number;
+    }> = [];
+
+    for (const p of products) {
+      if (p.total_stock_base <= p.min_stock_alert) {
+        lowStockProducts += 1;
+        priorityAlerts.push({
+          product: p,
+          reason: `Stok di bawah buffer min (${p.total_stock_base}/${p.min_stock_alert} ${p.base_unit})`,
+          severity: "LOW",
+        });
+      }
+      for (const b of p.batches) {
+        if (b.stock_base_unit <= 0) continue;
+        const exp = getExpiryStatus(b.expiry_date);
+        if (exp.status === "EXPIRED") {
+          criticalOrExpiredBatches += 1;
+          priorityAlerts.push({
+            product: p,
+            reason: `Batch ${b.batch_number} sudah kedaluwarsa (${b.expiry_date})`,
+            severity: "EXPIRED",
+            batchNumber: b.batch_number,
+            expiryDate: b.expiry_date,
+            stock: b.stock_base_unit,
+          });
+        } else if (exp.status === "CRITICAL") {
+          criticalOrExpiredBatches += 1;
+          priorityAlerts.push({
+            product: p,
+            reason: `Batch ${b.batch_number} kritis (${exp.label})`,
+            severity: "CRITICAL",
+            batchNumber: b.batch_number,
+            expiryDate: b.expiry_date,
+            stock: b.stock_base_unit,
+          });
+        } else if (exp.status === "WARNING") {
+          warningBatches += 1;
+        }
+      }
+    }
+
+    const paymentBreakdown = (["TUNAI", "QRIS", "TRANSFER"] as const).map((method) => {
+      const matching = transactions.filter((tx) => tx.payment_method === method);
+      const amount = matching.reduce((s, tx) => s + tx.total_amount, 0);
+      const pct = totalRevenue > 0 ? Math.round((amount / totalRevenue) * 100) : 0;
+      return {
+        method,
+        count: matching.length,
+        amount,
+        pct,
+      };
+    });
+
+    return {
+      totalRevenue,
+      totalTransactions,
+      totalSku,
+      totalBaseUnits,
+      criticalOrExpiredBatches,
+      warningBatches,
+      lowStockProducts,
+      totalAlertCount: criticalOrExpiredBatches + lowStockProducts,
+      priorityAlerts,
+      paymentBreakdown,
+    };
+  }, [products, transactions]);
+
+  // ============================================================================
+  // FILTERED TABLES
+  // ============================================================================
+  const filteredProducts = useMemo(() => {
+    const q = productSearch.trim().toLowerCase();
+    if (!q) return products;
+    return products.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        p.batches.some((b) => b.batch_number.toLowerCase().includes(q))
+    );
+  }, [products, productSearch]);
+
+  const filteredTransactions = useMemo(() => {
+    const q = txSearch.trim().toLowerCase();
+    return transactions.filter((tx) => {
+      if (txPaymentFilter !== "ALL" && tx.payment_method !== txPaymentFilter) return false;
+      if (!q) return true;
+      return (
+        tx.invoice_number.toLowerCase().includes(q) ||
+        tx.customer_name.toLowerCase().includes(q) ||
+        (tx.cashier_name || "").toLowerCase().includes(q)
+      );
+    });
+  }, [transactions, txSearch, txPaymentFilter]);
+
+  const filteredMutations = useMemo(() => {
+    const q = mutSearch.trim().toLowerCase();
+    return mutations.filter((m) => {
+      if (mutTypeFilter !== "ALL" && m.mutation_type !== mutTypeFilter) return false;
+      if (!q) return true;
+      return (
+        (m.product_name || "").toLowerCase().includes(q) ||
+        (m.product_sku || "").toLowerCase().includes(q) ||
+        (m.batch_number || "").toLowerCase().includes(q) ||
+        (m.notes || "").toLowerCase().includes(q)
+      );
+    });
+  }, [mutations, mutSearch, mutTypeFilter]);
+
+  // ============================================================================
+  // MODAL OPEN HELPERS
+  // ============================================================================
+  const openAddProductModal = () => {
+    setNewSku(`MED-${String(products.length + 1).padStart(3, "0")}`);
+    setNewName("");
+    setNewCategory(CATEGORIES[0]);
+    setNewBaseUnit("TABLET");
+    setNewMinStock(50);
+    setNewUnits([
+      { unit_name: "TABLET", conversion_factor: 1, price: 1000, is_base_unit: true },
+      { unit_name: "STRIP", conversion_factor: 10, price: 9500, is_base_unit: false },
+    ]);
+    setIncludeInitBatch(true);
+    setInitBatchNumber(`B-NEW-${new Date().toISOString().slice(0, 7).replace("-", "")}-01`);
+    setInitExpiryDate("2027-08-31");
+    setInitStockQty(100);
+    setIsAddProductOpen(true);
+  };
+
+  const openRestockModal = (productId?: number) => {
+    const targetId = productId || products[0]?.id || 0;
+    const prod = products.find((p) => p.id === targetId);
+    setRestockProductId(targetId);
+    setRestockBatchNumber(
+      `B-${(prod?.sku || "MED").replace(/[^A-Z0-9]/gi, "").slice(-3)}-${new Date()
+        .toISOString()
+        .slice(2, 7)
+        .replace("-", "")}-01`
+    );
+    setRestockExpiry("2027-09-30");
+    setRestockQty(100);
+    setRestockNotes("Penerimaan barang dari PBF");
+    setIsRestockOpen(true);
+  };
+
+  const openOpnameModal = (productId?: number, batchId?: number) => {
+    const targetProd = products.find((p) => p.id === (productId || products[0]?.id)) || products[0];
+    const targetBatch =
+      targetProd?.batches.find((b) => b.id === batchId) || targetProd?.batches[0];
+    setOpnameProductId(targetProd?.id || 0);
+    setOpnameBatchId(targetBatch?.id || 0);
+    setOpnameType("ADJUSTMENT_OUT");
+    setOpnameQty(1);
+    setOpnameNotes("Stock Opname / Audit fisik");
+    setIsOpnameOpen(true);
+  };
+
+  const openAddStaffModal = () => {
+    setStaffName("");
+    setStaffEmail("");
+    setStaffPassword("");
+    setStaffRole("KASIR");
+    setStaffShift("Shift Pagi");
+    setIsAddStaffOpen(true);
+  };
+
+  const openEditStaffModal = (staff: AppUser) => {
+    setEditingStaff(staff);
+    setStaffName(staff.full_name);
+    setStaffEmail(staff.email);
+    setStaffPassword("");
+    setStaffRole(staff.role);
+    setStaffShift(staff.shift);
+  };
+
+  // ============================================================================
+  // SUBMIT HANDLERS
+  // ============================================================================
+  const handleCreateProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      await createProductWithUnits({
+        sku: newSku,
+        name: newName,
+        category: newCategory,
+        base_unit: newBaseUnit,
+        min_stock_alert: newMinStock,
+        units: newUnits,
+        initial_batch: includeInitBatch
+          ? {
+              batch_number: initBatchNumber,
+              expiry_date: initExpiryDate,
+              stock_base_unit: initStockQty,
+            }
+          : undefined,
+      });
+      setIsAddProductOpen(false);
+      await loadAllData();
+      showToast("success", `Obat "${newName}" berhasil ditambahkan dan tersinkron ke Kasir & Inventaris.`);
+    } catch (err: unknown) {
+      showToast("error", err instanceof Error ? err.message : "Gagal menambah obat.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRestockBatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      await addProductBatch({
+        product_id: restockProductId,
+        batch_number: restockBatchNumber,
+        expiry_date: restockExpiry,
+        quantity_base_unit: restockQty,
+        notes: restockNotes,
+      });
+      setIsRestockOpen(false);
+      await loadAllData();
+      showToast("success", `Batch ${restockBatchNumber.toUpperCase()} berhasil direstok (+${restockQty}).`);
+    } catch (err: unknown) {
+      showToast("error", err instanceof Error ? err.message : "Gagal melakukan restok batch.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleOpnameSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      await adjustBatchStock({
+        product_id: opnameProductId,
+        batch_id: opnameBatchId,
+        adjustment_type: opnameType,
+        quantity: opnameQty,
+        notes: opnameNotes,
+      });
+      setIsOpnameOpen(false);
+      await loadAllData();
+      showToast("success", "Penyesuaian stok (Stock Opname) berhasil dicatat ke audit mutasi.");
+    } catch (err: unknown) {
+      showToast("error", err instanceof Error ? err.message : "Gagal melakukan stock opname.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCreateStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      await createUser({
+        full_name: staffName,
+        email: staffEmail,
+        password_hash: staffPassword,
+        role: staffRole,
+        shift: staffShift,
+      });
+      setIsAddStaffOpen(false);
+      await loadAllData();
+      showToast("success", `Akun staf "${staffName}" berhasil ditambahkan.`);
+    } catch (err: unknown) {
+      showToast("error", err instanceof Error ? err.message : "Gagal menambah staf.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleUpdateStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingStaff) return;
+    setSubmitting(true);
+    try {
+      await updateUser(editingStaff.id, {
+        full_name: staffName,
+        role: staffRole,
+        shift: staffShift,
+        password_hash: staffPassword || undefined,
+      });
+      setEditingStaff(null);
+      await loadAllData();
+      showToast("success", `Data staf "${staffName}" berhasil diperbarui.`);
+    } catch (err: unknown) {
+      showToast("error", err instanceof Error ? err.message : "Gagal memperbarui data staf.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggleStaffStatus = async (staff: AppUser) => {
+    if (currentUser && currentUser.id === staff.id) {
+      showToast("error", "Anda tidak dapat menonaktifkan akun yang sedang login.");
+      return;
+    }
+    try {
+      await toggleUserStatus(staff.id, !staff.is_active);
+      await loadAllData();
+      showToast(
+        "success",
+        `Akun ${staff.full_name} berhasil ${!staff.is_active ? "diaktifkan" : "dinonaktifkan"}.`
+      );
+    } catch (err: unknown) {
+      showToast("error", err instanceof Error ? err.message : "Gagal mengubah status staf.");
+    }
+  };
+
+  const opnameSelectedProduct = products.find((p) => p.id === opnameProductId);
+
+  return (
+    <div className="min-h-[calc(100vh-4rem)] bg-background p-6 space-y-6">
+      {/* Toast Feedback */}
+      {toast && (
+        <div
+          className={`fixed bottom-5 right-5 z-50 flex items-center gap-2.5 rounded-xl border px-4 py-3 text-xs font-semibold shadow-xl backdrop-blur ${
+            toast.type === "success"
+              ? "border-emerald-500/30 bg-emerald-600 text-white"
+              : "border-rose-500/30 bg-rose-600 text-white"
+          }`}
+        >
+          {toast.type === "success" ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+          ) : (
+            <AlertCircle className="h-4 w-4 shrink-0" />
+          )}
+          <span>{toast.message}</span>
+        </div>
+      )}
+
+      {/* Header */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-foreground flex items-center gap-2">
+            <ShieldCheck className="h-5 w-5 text-emerald-600" />
+            Panel Admin &amp; Manajemen Apotek
+          </h1>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            Kontrol terpusat katalog obat FEFO, riwayat struk transaksi, audit mutasi stok, dan hak akses staf.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => loadAllData(true)}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-border bg-card hover:bg-muted text-xs font-semibold text-foreground transition-colors"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 text-emerald-600 ${refreshing ? "animate-spin" : ""}`} />
+            Sinkronkan Data
+          </button>
+          <button
+            type="button"
+            onClick={() => openRestockModal()}
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors"
+          >
+            <PackagePlus className="h-3.5 w-3.5" />
+            Restok Batch FEFO
+          </button>
+        </div>
+      </div>
+
+      {/* 5 Navigation Tabs */}
+      <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 rounded-xl border border-border bg-card shadow-sm">
+        {[
+          { id: "overview", label: "Ringkasan KPI", icon: LayoutDashboard },
+          { id: "products", label: "Kelola Obat & Restok", icon: Pill },
+          { id: "transactions", label: "Riwayat Transaksi", icon: Receipt },
+          { id: "mutations", label: "Log Mutasi Stok", icon: History },
+          { id: "staff", label: "Manajemen Staf", icon: Users },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id as AdminTab)}
+              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${
+                isActive
+                  ? "bg-emerald-600 text-white shadow-sm"
+                  : "text-muted-foreground hover:text-foreground hover:bg-muted/60"
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {loading ? (
+        <div className="rounded-xl border border-border bg-card p-12 text-center text-xs text-muted-foreground">
+          Memuat data sistem manajemen apotek...
+        </div>
+      ) : (
+        <>
+          {/* =================================================================
+              TAB 1: RINGKASAN (OVERVIEW)
+              ================================================================= */}
+          {activeTab === "overview" && (
+            <div className="space-y-6">
+              {/* 4 KPI Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="p-4 rounded-xl border border-border bg-card shadow-sm space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-muted-foreground">Total Omzet</span>
+                    <TrendingUp className="h-4 w-4 text-emerald-600" />
+                  </div>
+                  <p className="text-2xl font-extrabold font-mono text-emerald-600">
+                    {formatRupiah(overviewStats.totalRevenue)}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Akumulasi dari {overviewStats.totalTransactions} transaksi selesai
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-xl border border-border bg-card shadow-sm space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-muted-foreground">Jumlah Transaksi</span>
+                    <ShoppingBag className="h-4 w-4 text-sky-600" />
+                  </div>
+                  <p className="text-2xl font-extrabold font-mono text-foreground">
+                    {overviewStats.totalTransactions}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Rata-rata{" "}
+                    <span className="font-mono font-semibold text-foreground">
+                      {formatRupiah(
+                        overviewStats.totalTransactions > 0
+                          ? Math.round(overviewStats.totalRevenue / overviewStats.totalTransactions)
+                          : 0
+                      )}
+                    </span>{" "}
+                    / struk
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-xl border border-border bg-card shadow-sm space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-muted-foreground">
+                      Total Obat (SKU) &amp; Unit
+                    </span>
+                    <Package className="h-4 w-4 text-emerald-600" />
+                  </div>
+                  <p className="text-2xl font-extrabold font-mono text-foreground">
+                    {overviewStats.totalSku}{" "}
+                    <span className="text-xs font-semibold text-muted-foreground">SKU</span>
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    <span className="font-mono font-semibold text-foreground">
+                      {overviewStats.totalBaseUnits.toLocaleString("id-ID")}
+                    </span>{" "}
+                    total unit dasar tersedia
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-xl border border-rose-500/20 bg-rose-500/5 shadow-sm space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-rose-700 dark:text-rose-400">
+                      Alert Batch &amp; Stok
+                    </span>
+                    <AlertTriangle className="h-4 w-4 text-rose-600" />
+                  </div>
+                  <p className="text-2xl font-extrabold font-mono text-rose-600">
+                    {overviewStats.totalAlertCount}
+                  </p>
+                  <p className="text-[11px] text-rose-600/80 font-medium">
+                    {overviewStats.criticalOrExpiredBatches} batch kritis/ED &bull;{" "}
+                    {overviewStats.lowStockProducts} stok menipis
+                  </p>
+                </div>
+              </div>
+
+              {/* Payment Method Distribution + Priority FEFO */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                {/* Payment Distribution */}
+                <div className="rounded-xl border border-border bg-card p-5 shadow-sm space-y-4">
+                  <div>
+                    <h2 className="text-sm font-bold text-foreground">Distribusi Metode Pembayaran</h2>
+                    <p className="text-[11px] text-muted-foreground">
+                      Proporsi omzet berdasarkan kanal pembayaran kasir
+                    </p>
+                  </div>
+
+                  <div className="space-y-4 pt-1">
+                    {overviewStats.paymentBreakdown.map((item) => {
+                      const barColor =
+                        item.method === "TUNAI"
+                          ? "bg-emerald-600"
+                          : item.method === "QRIS"
+                          ? "bg-sky-600"
+                          : "bg-indigo-600";
+                      return (
+                        <div key={item.method} className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-bold text-foreground">
+                              {item.method}{" "}
+                              <span className="text-[11px] font-normal text-muted-foreground">
+                                ({item.count} trx)
+                              </span>
+                            </span>
+                            <span className="font-mono font-bold text-foreground">
+                              {formatRupiah(item.amount)}{" "}
+                              <span className="text-muted-foreground font-normal">({item.pct}%)</span>
+                            </span>
+                          </div>
+                          <div className="h-2.5 w-full rounded-full bg-muted overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-500 ${barColor}`}
+                              style={{ width: `${item.pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Priority FEFO / Low Stock */}
+                <div className="lg:col-span-2 rounded-xl border border-border bg-card p-5 shadow-sm space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-sm font-bold text-foreground">
+                        Obat Prioritas FEFO &amp; Stok Menipis
+                      </h2>
+                      <p className="text-[11px] text-muted-foreground">
+                        Batch kedaluwarsa/kritis tidak boleh dijual dan perlu opname pemusnahan atau restok.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("products")}
+                      className="text-xs font-semibold text-emerald-600 hover:underline"
+                    >
+                      Kelola Semua &rarr;
+                    </button>
+                  </div>
+
+                  {overviewStats.priorityAlerts.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-muted-foreground border border-dashed border-border rounded-lg">
+                      Semua batch obat dalam kondisi aman dan di atas batas buffer minimum.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-muted/50 text-[10px] uppercase font-bold text-muted-foreground">
+                          <tr>
+                            <th className="px-3 py-2 rounded-l-md">Obat</th>
+                            <th className="px-3 py-2">Status / Peringatan</th>
+                            <th className="px-3 py-2 text-right rounded-r-md">Aksi Cepat</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border">
+                          {overviewStats.priorityAlerts.slice(0, 5).map((alert, idx) => (
+                            <tr key={`${alert.product.id}-${alert.batchNumber || "low"}-${idx}`}>
+                              <td className="px-3 py-2.5">
+                                <div className="font-bold text-foreground">{alert.product.name}</div>
+                                <div className="text-[10px] font-mono text-muted-foreground">
+                                  {alert.product.sku}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                                    alert.severity === "EXPIRED" || alert.severity === "CRITICAL"
+                                      ? "bg-rose-500/10 text-rose-600 border-rose-500/30"
+                                      : "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30"
+                                  }`}
+                                >
+                                  {alert.reason}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2.5 text-right">
+                                {alert.severity === "LOW" ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => openRestockModal(alert.product.id)}
+                                    className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold"
+                                  >
+                                    + Restok
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const matchedBatch = alert.product.batches.find(
+                                        (b) => b.batch_number === alert.batchNumber
+                                      );
+                                      openOpnameModal(alert.product.id, matchedBatch?.id);
+                                    }}
+                                    className="px-2.5 py-1 rounded-md border border-border bg-background hover:bg-muted text-foreground text-[11px] font-semibold"
+                                  >
+                                    Opname
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 5 Latest Transactions */}
+              <div className="rounded-xl border border-border bg-card p-5 shadow-sm space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-sm font-bold text-foreground">5 Transaksi Terakhir</h2>
+                    <p className="text-[11px] text-muted-foreground">
+                      Klik &ldquo;Struk&rdquo; untuk melihat rincian &amp; mencetak ulang struk termal.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("transactions")}
+                    className="text-xs font-semibold text-emerald-600 hover:underline"
+                  >
+                    Lihat Semua Riwayat &rarr;
+                  </button>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-muted/50 border-b border-border text-[10px] uppercase font-bold text-muted-foreground">
+                      <tr>
+                        <th className="px-3 py-2.5">Invoice</th>
+                        <th className="px-3 py-2.5">Waktu</th>
+                        <th className="px-3 py-2.5">Pelanggan</th>
+                        <th className="px-3 py-2.5">Kasir</th>
+                        <th className="px-3 py-2.5">Metode</th>
+                        <th className="px-3 py-2.5 text-right">Total</th>
+                        <th className="px-3 py-2.5 text-right">Struk</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {transactions.slice(0, 5).map((tx) => (
+                        <tr key={tx.id} className="hover:bg-muted/30">
+                          <td className="px-3 py-2.5 font-mono font-bold text-foreground">
+                            {tx.invoice_number}
+                          </td>
+                          <td className="px-3 py-2.5 text-muted-foreground">
+                            {formatDateTimeID(tx.created_at)}
+                          </td>
+                          <td className="px-3 py-2.5 text-foreground">{tx.customer_name}</td>
+                          <td className="px-3 py-2.5 text-muted-foreground">
+                            {tx.cashier_name || "-"}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <span className="px-2 py-0.5 rounded bg-muted font-mono text-[10px] font-bold">
+                              {tx.payment_method}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-600">
+                            {formatRupiah(tx.total_amount)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setReceiptTx(tx)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-border bg-background hover:bg-muted text-[11px] font-semibold"
+                            >
+                              <Eye className="h-3 w-3 text-emerald-600" />
+                              Struk
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* =================================================================
+              TAB 2: KELOLA OBAT & RESTOK BATCH FEFO
+              ================================================================= */}
+          {activeTab === "products" && (
+            <div className="space-y-4">
+              {/* Action Toolbar */}
+              <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 p-3.5 rounded-xl border border-border bg-card shadow-sm">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <input
+                    type="text"
+                    value={productSearch}
+                    onChange={(e) => setProductSearch(e.target.value)}
+                    placeholder="Cari nama obat, SKU, kategori, atau nomor batch..."
+                    className="w-full h-9 pl-9 pr-3 rounded-lg border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={openAddProductModal}
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Tambah Obat Baru
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openRestockModal()}
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-emerald-600/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-bold"
+                  >
+                    <PackagePlus className="h-4 w-4" />
+                    Restok Batch FEFO
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openOpnameModal()}
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-border bg-background hover:bg-muted text-foreground text-xs font-semibold"
+                  >
+                    <SlidersHorizontal className="h-4 w-4 text-amber-600" />
+                    Stock Opname
+                  </button>
+                </div>
+              </div>
+
+              {/* Products Table */}
+              <div className="rounded-xl border border-border bg-card shadow-sm overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-muted/50 border-b border-border text-muted-foreground uppercase text-[10px] font-bold tracking-wider">
+                      <tr>
+                        <th className="px-4 py-3">Obat &amp; SKU</th>
+                        <th className="px-4 py-3">Total Stok</th>
+                        <th className="px-4 py-3">Multi-Satuan &amp; Harga</th>
+                        <th className="px-4 py-3">Batch FEFO</th>
+                        <th className="px-4 py-3 text-right">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {filteredProducts.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-10 text-center text-muted-foreground">
+                            Tidak ada obat yang cocok dengan pencarian.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredProducts.map((p) => {
+                          const isLow = p.total_stock_base <= p.min_stock_alert;
+                          return (
+                            <tr key={p.id} className="hover:bg-muted/20">
+                              <td className="px-4 py-3.5 align-top">
+                                <div className="font-bold text-foreground text-sm">{p.name}</div>
+                                <div className="flex items-center gap-1.5 mt-1">
+                                  <span className="font-mono text-[10px] bg-muted px-1.5 py-0.5 rounded text-muted-foreground">
+                                    {p.sku}
+                                  </span>
+                                  <span className="text-[11px] text-muted-foreground">{p.category}</span>
+                                </div>
+                              </td>
+                              <td className="px-4 py-3.5 align-top">
+                                <div
+                                  className={`font-mono font-bold text-sm ${
+                                    isLow ? "text-rose-600" : "text-foreground"
+                                  }`}
+                                >
+                                  {p.total_stock_base.toLocaleString("id-ID")} {p.base_unit}
+                                </div>
+                                <div className="text-[11px] text-muted-foreground mt-0.5">
+                                  &asymp; {formatStockHierarchy(p.total_stock_base, p.units)}
+                                </div>
+                                {isLow && (
+                                  <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-600 text-[10px] font-semibold">
+                                    Min Buffer: {p.min_stock_alert}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3.5 align-top">
+                                <div className="space-y-1 min-w-[160px]">
+                                  {p.units.map((u) => (
+                                    <div key={u.id} className="flex items-center justify-between gap-3">
+                                      <span className="text-muted-foreground">
+                                        {u.unit_name} ({u.conversion_factor})
+                                      </span>
+                                      <span className="font-mono font-semibold text-foreground">
+                                        {formatRupiah(u.price)}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3.5 align-top">
+                                <div className="space-y-1.5 min-w-[240px]">
+                                  {p.batches.length === 0 ? (
+                                    <span className="text-muted-foreground italic">Belum ada batch</span>
+                                  ) : (
+                                    p.batches.map((b) => {
+                                      const exp = getExpiryStatus(b.expiry_date);
+                                      return (
+                                        <div
+                                          key={b.id}
+                                          className="flex items-center justify-between gap-2 p-2 rounded-lg border border-border bg-background"
+                                        >
+                                          <div>
+                                            <div className="font-mono font-semibold text-[11px] text-foreground">
+                                              {b.batch_number}
+                                            </div>
+                                            <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
+                                              <Calendar className="h-3 w-3" />
+                                              {b.expiry_date}
+                                            </div>
+                                          </div>
+                                          <div className="text-right">
+                                            <span
+                                              className={`inline-block px-1.5 py-0.5 rounded text-[10px] border ${exp.badgeClass}`}
+                                            >
+                                              {exp.label}
+                                            </span>
+                                            <div className="font-mono font-bold text-[11px] text-foreground mt-0.5">
+                                              {b.stock_base_unit} {p.base_unit}
+                                            </div>
+                                          </div>
+                                        </div>
+                                      );
+                                    })
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3.5 align-top text-right">
+                                <div className="flex flex-col items-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => openRestockModal(p.id)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold"
+                                  >
+                                    <PackagePlus className="h-3.5 w-3.5" />
+                                    Restok
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={p.batches.length === 0}
+                                    onClick={() => openOpnameModal(p.id)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-border bg-background hover:bg-muted disabled:opacity-40 text-foreground text-[11px] font-semibold"
+                                  >
+                                    <SlidersHorizontal className="h-3.5 w-3.5 text-amber-600" />
+                                    Opname
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* =================================================================
+              TAB 3: RIWAYAT TRANSAKSI
+              ================================================================= */}
+          {activeTab === "transactions" && (
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 p-3.5 rounded-xl border border-border bg-card shadow-sm">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <input
+                    type="text"
+                    value={txSearch}
+                    onChange={(e) => setTxSearch(e.target.value)}
+                    placeholder="Cari nomor invoice, nama pasien/pelanggan, atau kasir..."
+                    className="w-full h-9 pl-9 pr-3 rounded-lg border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {(["ALL", "TUNAI", "QRIS", "TRANSFER"] as const).map((method) => (
+                    <button
+                      key={method}
+                      type="button"
+                      onClick={() => setTxPaymentFilter(method)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                        txPaymentFilter === method
+                          ? "bg-emerald-600 text-white"
+                          : "bg-muted text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {method === "ALL" ? "Semua" : method}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-border bg-card shadow-sm overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-muted/50 border-b border-border text-muted-foreground uppercase text-[10px] font-bold tracking-wider">
+                      <tr>
+                        <th className="px-4 py-3">Invoice</th>
+                        <th className="px-4 py-3">Waktu</th>
+                        <th className="px-4 py-3">Pelanggan</th>
+                        <th className="px-4 py-3">Kasir</th>
+                        <th className="px-4 py-3">Metode Bayar</th>
+                        <th className="px-4 py-3 text-right">Total</th>
+                        <th className="px-4 py-3 text-right">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {filteredTransactions.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-10 text-center text-muted-foreground">
+                            Belum ada transaksi yang sesuai filter.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredTransactions.map((tx) => (
+                          <tr key={tx.id} className="hover:bg-muted/30">
+                            <td className="px-4 py-3 font-mono font-bold text-foreground">
+                              {tx.invoice_number}
+                            </td>
+                            <td className="px-4 py-3 text-muted-foreground">
+                              {formatDateTimeID(tx.created_at)}
+                            </td>
+                            <td className="px-4 py-3 font-medium text-foreground">
+                              {tx.customer_name}
+                            </td>
+                            <td className="px-4 py-3 text-muted-foreground">
+                              {tx.cashier_name || "Apoteker / Kasir"}
+                            </td>
+                            <td className="px-4 py-3">
+                              <span className="px-2 py-0.5 rounded bg-muted font-mono text-[10px] font-bold text-foreground">
+                                {tx.payment_method}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono font-bold text-emerald-600">
+                              {formatRupiah(tx.total_amount)}
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() => setReceiptTx(tx)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-xs"
+                              >
+                                <Receipt className="h-3.5 w-3.5" />
+                                Detail / Struk
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* =================================================================
+              TAB 4: LOG MUTASI STOK
+              ================================================================= */}
+          {activeTab === "mutations" && (
+            <div className="space-y-4">
+              <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 p-3.5 rounded-xl border border-border bg-card shadow-sm">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <input
+                    type="text"
+                    value={mutSearch}
+                    onChange={(e) => setMutSearch(e.target.value)}
+                    placeholder="Cari nama obat, no. batch, atau catatan mutasi..."
+                    className="w-full h-9 pl-9 pr-3 rounded-lg border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0">
+                  {(
+                    [
+                      { id: "ALL", label: "Semua" },
+                      { id: "SALE", label: "Penjualan" },
+                      { id: "SALE_RACIKAN", label: "Racikan" },
+                      { id: "PURCHASE_RECEIPT", label: "Restok" },
+                      { id: "ADJUSTMENT_IN", label: "Opname (+)" },
+                      { id: "ADJUSTMENT_OUT", label: "Opname (-)" },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setMutTypeFilter(f.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                        mutTypeFilter === f.id
+                          ? "bg-emerald-600 text-white"
+                          : "bg-muted text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-border bg-card shadow-sm overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-muted/50 border-b border-border text-muted-foreground uppercase text-[10px] font-bold tracking-wider">
+                      <tr>
+                        <th className="px-4 py-3">Waktu</th>
+                        <th className="px-4 py-3">Obat</th>
+                        <th className="px-4 py-3">No. Batch</th>
+                        <th className="px-4 py-3">Tipe Mutasi</th>
+                        <th className="px-4 py-3 text-right">Delta</th>
+                        <th className="px-4 py-3 text-right">Stok Sebelum &rarr; Sesudah</th>
+                        <th className="px-4 py-3">Keterangan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {filteredMutations.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-10 text-center text-muted-foreground">
+                            Belum ada log mutasi stok yang sesuai.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredMutations.map((m) => {
+                          const badge = getMutationBadge(m.mutation_type);
+                          const isPositive = m.quantity_delta >= 0;
+                          return (
+                            <tr key={m.id} className="hover:bg-muted/30">
+                              <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
+                                {formatDateTimeID(m.created_at)}
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="font-bold text-foreground">{m.product_name}</div>
+                                <div className="text-[10px] font-mono text-muted-foreground">
+                                  {m.product_sku}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3 font-mono font-semibold text-foreground">
+                                {m.batch_number}
+                              </td>
+                              <td className="px-4 py-3">
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded border text-[10px] font-bold ${badge.className}`}
+                                >
+                                  {badge.label}
+                                </span>
+                              </td>
+                              <td
+                                className={`px-4 py-3 text-right font-mono font-extrabold ${
+                                  isPositive ? "text-emerald-600" : "text-rose-600"
+                                }`}
+                              >
+                                {isPositive ? `+${m.quantity_delta}` : m.quantity_delta}
+                              </td>
+                              <td className="px-4 py-3 text-right font-mono text-foreground whitespace-nowrap">
+                                {m.stock_before} &rarr; <span className="font-bold">{m.stock_after}</span>
+                              </td>
+                              <td className="px-4 py-3 text-muted-foreground max-w-xs truncate">
+                                {m.notes || "-"}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* =================================================================
+              TAB 5: MANAJEMEN STAF
+              ================================================================= */}
+          {activeTab === "staff" && (
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl border border-border bg-card shadow-sm">
+                <div>
+                  <h2 className="text-sm font-bold text-foreground">Daftar Pengguna &amp; Hak Akses</h2>
+                  <p className="text-[11px] text-muted-foreground">
+                    Kelola akun Admin, Apoteker, dan Kasir beserta pembagian shift kerja.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={openAddStaffModal}
+                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm"
+                >
+                  <UserPlus className="h-4 w-4" />
+                  Tambah Staf
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-border bg-card shadow-sm overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-muted/50 border-b border-border text-muted-foreground uppercase text-[10px] font-bold tracking-wider">
+                      <tr>
+                        <th className="px-4 py-3">Nama Lengkap</th>
+                        <th className="px-4 py-3">Email</th>
+                        <th className="px-4 py-3">Role</th>
+                        <th className="px-4 py-3">Shift</th>
+                        <th className="px-4 py-3">Status</th>
+                        <th className="px-4 py-3 text-right">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {staffList.map((staff) => {
+                        const isSelf = currentUser?.id === staff.id;
+                        return (
+                          <tr key={staff.id} className="hover:bg-muted/30">
+                            <td className="px-4 py-3 font-bold text-foreground">
+                              {staff.full_name}
+                              {isSelf && (
+                                <span className="ml-2 text-[10px] font-semibold text-emerald-600 bg-emerald-500/10 px-1.5 py-0.5 rounded">
+                                  Anda
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 font-mono text-muted-foreground">{staff.email}</td>
+                            <td className="px-4 py-3">
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded border text-[10px] font-mono font-bold ${getRoleBadge(
+                                  staff.role
+                                )}`}
+                              >
+                                {staff.role}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 text-foreground">{staff.shift}</td>
+                            <td className="px-4 py-3">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  staff.is_active
+                                    ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                                    : "bg-rose-500/10 text-rose-600"
+                                }`}
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    staff.is_active ? "bg-emerald-500" : "bg-rose-500"
+                                  }`}
+                                />
+                                {staff.is_active ? "Aktif" : "Nonaktif"}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditStaffModal(staff)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-border bg-background hover:bg-muted text-[11px] font-semibold"
+                                >
+                                  <Pencil className="h-3 w-3 text-sky-600" />
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSelf}
+                                  onClick={() => handleToggleStaffStatus(staff)}
+                                  title={
+                                    isSelf
+                                      ? "Tidak dapat menonaktifkan akun Anda sendiri"
+                                      : staff.is_active
+                                      ? "Nonaktifkan Staf"
+                                      : "Aktifkan Staf"
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-semibold disabled:opacity-40 disabled:cursor-not-allowed ${
+                                    staff.is_active
+                                      ? "border-rose-500/30 text-rose-600 hover:bg-rose-500/10"
+                                      : "border-emerald-500/30 text-emerald-600 hover:bg-emerald-500/10"
+                                  }`}
+                                >
+                                  <Power className="h-3 w-3" />
+                                  {staff.is_active ? "Nonaktifkan" : "Aktifkan"}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* =====================================================================
+          MODAL: RECEIPT PREVIEW
+          ===================================================================== */}
+      <ReceiptModal
+        isOpen={Boolean(receiptTx)}
+        onClose={() => setReceiptTx(null)}
+        transaction={receiptTx}
+      />
+
+      {/* =====================================================================
+          MODAL: TAMBAH OBAT BARU
+          ===================================================================== */}
+      {isAddProductOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4">
+          <div className="w-full max-w-2xl rounded-2xl border border-border bg-card shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-border bg-muted/30">
+              <div>
+                <h3 className="text-base font-bold text-foreground">Tambah Obat Baru (Multi-Satuan)</h3>
+                <p className="text-xs text-muted-foreground">
+                  Otomatis tersinkron ke halaman Kasir (POS) dan Inventaris FEFO.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAddProductOpen(false)}
+                className="p-1.5 rounded-lg text-muted-foreground hover:bg-muted"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateProduct} className="flex-1 overflow-y-auto p-6 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-foreground">Kode SKU</label>
+                  <input
+                    type="text"
+                    required
+                    value={newSku}
+                    onChange={(e) => setNewSku(e.target.value)}
+                    placeholder="MED-007"
+                    className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs font-mono uppercase"
+                  />
+                </div>
+                <div className="sm:col-span-2 space-y-1">
+                  <label className="text-xs font-semibold text-foreground">Nama Obat</label>
+                  <input
+                    type="text"
+                    required
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="Contoh: Omeprazole 20mg"
+                    className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-foreground">Kategori</label>
+                  <select
+                    value={newCategory}
+                    onChange={(e) => setNewCategory(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-input bg-background text-xs"
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-foreground">Satuan Dasar</label>
+                  <input
+                    type="text"
+                    required
+                    value={newBaseUnit}
+                    onChange={(e) => {
+                      const val = e.target.value.toUpperCase();
+                      setNewBaseUnit(val);
+                      setNewUnits((prev) =>
+                        prev.map((u) => (u.is_base_unit ? { ...u, unit_name: val } : u))
+                      );
+                    }}
+                    placeholder="TABLET / KAPSUL / BOTOL"
+                    className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs font-mono uppercase"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-foreground">Min Buffer Alert</label>
+                  <input
+                    type="number"
+                    min="0"
+                    required
+                    value={newMinStock}
+                    onChange={(e) => setNewMinStock(parseInt(e.target.value) || 0)}
+                    className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              {/* Multi-unit config */}
+              <div className="space-y-2 pt-2 border-t border-border">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-foreground">
+                    Konfigurasi Multi-Satuan &amp; Harga Jual
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNewUnits((prev) => [
+                        ...prev,
+                        { unit_name: "BOX", conversion_factor: 100, price: 85000, is_base_unit: false },
+                      ])
+                    }
+                    className="text-xs font-semibold text-emerald-600 hover:underline flex items-center gap-1"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Tambah Satuan
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {newUnits.map((unit, idx) => (
+                    <div
+                      key={idx}
+                      className="grid grid-cols-12 gap-2 items-center p-2.5 rounded-lg border border-border bg-muted/20"
+                    >
+                      <div className="col-span-4">
+                        <label className="text-[10px] text-muted-foreground block">Nama Satuan</label>
+                        <input
+                          type="text"
+                          required
+                          value={unit.unit_name}
+                          onChange={(e) => {
+                            const val = e.target.value.toUpperCase();
+                            setNewUnits((prev) =>
+                              prev.map((u, i) => (i === idx ? { ...u, unit_name: val } : u))
+                            );
+                          }}
+                          className="w-full h-8 px-2 rounded border border-input bg-background text-xs font-mono uppercase"
+                        />
+                      </div>
+                      <div className="col-span-3">
+                        <label className="text-[10px] text-muted-foreground block">
+                          Konversi ({newBaseUnit || "DASAR"})
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          required
+                          disabled={unit.is_base_unit}
+                          value={unit.conversion_factor}
+                          onChange={(e) => {
+                            const val = Math.max(1, parseInt(e.target.value) || 1);
+                            setNewUnits((prev) =>
+                              prev.map((u, i) => (i === idx ? { ...u, conversion_factor: val } : u))
+                            );
+                          }}
+                          className="w-full h-8 px-2 rounded border border-input bg-background text-xs font-mono disabled:opacity-60"
+                        />
+                      </div>
+                      <div className="col-span-4">
+                        <label className="text-[10px] text-muted-foreground block">Harga (Rp)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="100"
+                          required
+                          value={unit.price}
+                          onChange={(e) => {
+                            const val = Math.max(0, parseInt(e.target.value) || 0);
+                            setNewUnits((prev) =>
+                              prev.map((u, i) => (i === idx ? { ...u, price: val } : u))
+                            );
+                          }}
+                          className="w-full h-8 px-2 rounded border border-input bg-background text-xs font-mono"
+                        />
+                      </div>
+                      <div className="col-span-1 flex justify-end pt-3">
+                        <button
+                          type="button"
+                          disabled={unit.is_base_unit || newUnits.length <= 1}
+                          onClick={() =>
+                            setNewUnits((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="p-1 text-muted-foreground hover:text-rose-600 disabled:opacity-30"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Optional Initial Batch */}
+              <div className="space-y-2.5 pt-2 border-t border-border">
+                <label className="flex items-center gap-2 text-xs font-bold text-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeInitBatch}
+                    onChange={(e) => setIncludeInitBatch(e.target.checked)}
+                    className="rounded border-input accent-emerald-600"
+                  />
+                  Sertakan Batch Stok Awal (FEFO)
+                </label>
+
+                {includeInitBatch && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-lg border border-border bg-muted/20">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-foreground">No. Batch</label>
+                      <input
+                        type="text"
+                        required={includeInitBatch}
+                        value={initBatchNumber}
+                        onChange={(e) => setInitBatchNumber(e.target.value)}
+                        className="w-full h-8 px-2.5 rounded border border-input bg-background text-xs font-mono uppercase"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-foreground">Expiry Date</label>
+                      <input
+                        type="date"
+                        required={includeInitBatch}
+                        value={initExpiryDate}
+                        onChange={(e) => setInitExpiryDate(e.target.value)}
+                        className="w-full h-8 px-2.5 rounded border border-input bg-background text-xs font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-foreground">
+                        Jumlah ({newBaseUnit || "DASAR"})
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        required={includeInitBatch}
+                        value={initStockQty}
+                        onChange={(e) => setInitStockQty(Math.max(1, parseInt(e.target.value) || 1))}
+                        className="w-full h-8 px-2.5 rounded border border-input bg-background text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setIsAddProductOpen(false)}
+                  className="h-9 px-4 rounded-lg border border-input text-xs font-semibold text-muted-foreground hover:bg-muted"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="h-9 px-5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold"
+                >
+                  {submitting ? "Menyimpan..." : "Simpan Obat Baru"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL: RESTOK BATCH FEFO
+          ===================================================================== */}
+      {isRestockOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl border border-border bg-card shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border bg-muted/30">
+              <div>
+                <h3 className="text-sm font-bold text-foreground">Restok Batch FEFO</h3>
+                <p className="text-[11px] text-muted-foreground">
+                  Menambah stok batch dan mencatat PURCHASE_RECEIPT otomatis.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsRestockOpen(false)}
+                className="p-1 rounded-lg text-muted-foreground hover:bg-muted"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleRestockBatch} className="p-5 space-y-3.5">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-foreground">Pilih Obat</label>
+                <select
+                  value={restockProductId}
+                  onChange={(e) => setRestockProductId(parseInt(e.target.value))}
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
+                >
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.sku}) - Stok: {p.total_stock_base} {p.base_unit}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-foreground">Nomor Batch</label>
+                  <input
+                    type="text"
+                    required
+                    value={restockBatchNumber}
+                    onChange={(e) => setRestockBatchNumber(e.target.value)}
+                    className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs font-mono uppercase"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-foreground">Tanggal Kedaluwarsa</label>
+                  <input
+                    type="date"
+                    required
+                    value={restockExpiry}
+                    onChange={(e) => setRestockExpiry(e.target.value)}
+                    className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-foreground">
+                  Jumlah Masuk (
+                  {products.find((p) => p.id === restockProductId)?.base_unit || "UNIT DASAR"})
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  value={restockQty}
+                  onChange={(e) => setRestockQty(Math.max(1, parseInt(e.target.value) || 1))}
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs font-mono"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-foreground">Catatan Penerimaan</label>
+                <input
+                  type="text"
+                  value={restockNotes}
+                  onChange={(e) => setRestockNotes(e.target.value)}
+                  placeholder="Contoh: Faktur PBF Kimia Farma"
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setIsRestockOpen(false)}
+                  className="h-9 px-4 rounded-lg border border-input text-xs font-semibold text-muted-foreground hover:bg-muted"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold"
+                >
+                  {submitting ? "Menyimpan..." : "Simpan Restok"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL: STOCK OPNAME / PENYESUAIAN STOK
+          ===================================================================== */}
+      {isOpnameOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl border border-border bg-card shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border bg-muted/30">
+              <div>
+                <h3 className="text-sm font-bold text-foreground">Penyesuaian Stok / Stock Opname</h3>
+                <p className="text-[11px] text-muted-foreground">
+                  Koreksi selisih stok fisik atau pemusnahan batch kedaluwarsa.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsOpnameOpen(false)}
+                className="p-1 rounded-lg text-muted-foreground hover:bg-muted"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleOpnameSubmit} className="p-5 space-y-3.5">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-foreground">Pilih Obat</label>
+                <select
+                  value={opnameProductId}
+                  onChange={(e) => {
+                    const pid = parseInt(e.target.value);
+                    setOpnameProductId(pid);
+                    const prod = products.find((p) => p.id === pid);
+                    setOpnameBatchId(prod?.batches[0]?.id || 0);
+                  }}
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
+                >
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.sku})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-foreground">Pilih Batch</label>
+                <select
+                  value={opnameBatchId}
+                  onChange={(e) => setOpnameBatchId(parseInt(e.target.value))}
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs font-mono"
+                >
+                  {(opnameSelectedProduct?.batches || []).map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.batch_number} (ED: {b.expiry_date}) &bull; Sisa: {b.stock_base_unit}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-foreground">Tipe Penyesuaian</label>
+                  <select
+                    value={opnameType}
+                    onChange={(e) =>
+                      setOpnameType(e.target.value as "ADJUSTMENT_IN" | "ADJUSTMENT_OUT")
+                    }
+                    className="w-full h-9 px-2.5 rounded-lg border border-input bg-background text-xs"
+                  >
+                    <option value="ADJUSTMENT_OUT">Pengurangan (OUT)</option>
+                    <option value="ADJUSTMENT_IN">Penambahan (IN)</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-foreground">
+                    Jumlah ({opnameSelectedProduct?.base_unit || "UNIT"})
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={opnameQty}
+                    onChange={(e) => setOpnameQty(Math.max(1, parseInt(e.target.value) || 1))}
+                    className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-foreground">Catatan Audit</label>
+                <input
+                  type="text"
+                  required
+                  value={opnameNotes}
+                  onChange={(e) => setOpnameNotes(e.target.value)}
+                  placeholder="Alasan penyesuaian stok..."
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setIsOpnameOpen(false)}
+                  className="h-9 px-4 rounded-lg border border-input text-xs font-semibold text-muted-foreground hover:bg-muted"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting || !opnameBatchId}
+                  className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold"
+                >
+                  {submitting ? "Memproses..." : "Simpan Penyesuaian"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL: TAMBAH STAF
+          ===================================================================== */}
+      {isAddStaffOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl border border-border bg-card shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border bg-muted/30">
+              <h3 className="text-sm font-bold text-foreground">Tambah Akun Staf Baru</h3>
+              <button
+                type="button"
+                onClick={() => setIsAddStaffOpen(false)}
+                className="p-1 rounded-lg text-muted-foreground hover:bg-muted"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateStaff} className="p-5 space-y-3.5">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-foreground">Nama Lengkap</label>
+                <input
+                  type="text"
+                  required
+                  value={staffName}
+                  onChange={(e) => setStaffName(e.target.value)}
+                  placeholder="Contoh: apt. Sinta Marlina"
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-foreground">Email</label>
+                <input
+                  type="email"
+                  required
+                  value={staffEmail}
+                  onChange={(e) => setStaffEmail(e.target.value)}
+                  placeholder="sinta@sima.id"
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-foreground">Kata Sandi</label>
+                <input
+                  type="password"
+                  required
+                  value={staffPassword}
+                  onChange={(e) => setStaffPassword(e.target.value)}
+                  placeholder="Minimal 6 karakter"
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-foreground">Role</label>
+                  <select
+                    value={staffRole}
+                    onChange={(e) => setStaffRole(e.target.value as UserRole)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-input bg-background text-xs"
+                  >
+                    <option value="ADMIN">ADMIN</option>
+                    <option value="APOTEKER">APOTEKER</option>
+                    <option value="KASIR">KASIR</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-foreground">Shift</label>
+                  <select
+                    value={staffShift}
+                    onChange={(e) => setStaffShift(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-input bg-background text-xs"
+                  >
+                    <option value="Full Day">Full Day</option>
+                    <option value="Shift Pagi">Shift Pagi</option>
+                    <option value="Shift Siang">Shift Siang</option>
+                    <option value="Shift Malam">Shift Malam</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setIsAddStaffOpen(false)}
+                  className="h-9 px-4 rounded-lg border border-input text-xs font-semibold text-muted-foreground hover:bg-muted"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold"
+                >
+                  {submitting ? "Menyimpan..." : "Buat Akun Staf"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL: EDIT STAF
+          ===================================================================== */}
+      {editingStaff && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl border border-border bg-card shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border bg-muted/30">
+              <h3 className="text-sm font-bold text-foreground">Edit Role &amp; Shift Staf</h3>
+              <button
+                type="button"
+                onClick={() => setEditingStaff(null)}
+                className="p-1 rounded-lg text-muted-foreground hover:bg-muted"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateStaff} className="p-5 space-y-3.5">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-foreground">Email</label>
+                <input
+                  type="email"
+                  disabled
+                  value={staffEmail}
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-muted text-xs font-mono text-muted-foreground"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-foreground">Nama Lengkap</label>
+                <input
+                  type="text"
+                  required
+                  value={staffName}
+                  onChange={(e) => setStaffName(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-foreground">Role</label>
+                  <select
+                    value={staffRole}
+                    onChange={(e) => setStaffRole(e.target.value as UserRole)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-input bg-background text-xs"
+                  >
+                    <option value="ADMIN">ADMIN</option>
+                    <option value="APOTEKER">APOTEKER</option>
+                    <option value="KASIR">KASIR</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-foreground">Shift</label>
+                  <select
+                    value={staffShift}
+                    onChange={(e) => setStaffShift(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-input bg-background text-xs"
+                  >
+                    <option value="Full Day">Full Day</option>
+                    <option value="Shift Pagi">Shift Pagi</option>
+                    <option value="Shift Siang">Shift Siang</option>
+                    <option value="Shift Malam">Shift Malam</option>
+                  </select>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-foreground">
+                  Kata Sandi Baru (Opsional)
+                </label>
+                <input
+                  type="password"
+                  value={staffPassword}
+                  onChange={(e) => setStaffPassword(e.target.value)}
+                  placeholder="Kosongkan jika tidak ingin mengubah"
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setEditingStaff(null)}
+                  className="h-9 px-4 rounded-lg border border-input text-xs font-semibold text-muted-foreground hover:bg-muted"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold"
+                >
+                  {submitting ? "Menyimpan..." : "Simpan Perubahan"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

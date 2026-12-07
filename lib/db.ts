@@ -1,5 +1,16 @@
 import { supabase, isSupabaseConfigured } from "./supabase";
-import type { Product, CheckoutPayload } from "./types";
+import type {
+  Product,
+  CheckoutPayload,
+  AppUser,
+  UserRole,
+  TransactionRecord,
+  TransactionItemRecord,
+  StockMutationRecord,
+  CreateProductPayload,
+  AddBatchPayload,
+  AdjustStockPayload,
+} from "./types";
 
 // Realistic baseline seed data for Indonesian Pharmacy
 const INITIAL_PRODUCTS: Product[] = [
@@ -109,7 +120,435 @@ const INITIAL_PRODUCTS: Product[] = [
   },
 ];
 
+const INITIAL_USERS: AppUser[] = [
+  {
+    id: 1,
+    full_name: "dr. Hendra Wijaya",
+    email: "admin@sima.id",
+    password_hash: "admin123",
+    role: "ADMIN",
+    shift: "Full Day",
+    is_active: true,
+    created_at: "2026-10-01T08:00:00.000Z",
+  },
+  {
+    id: 2,
+    full_name: "apt. Rina Kusuma",
+    email: "apoteker@sima.id",
+    password_hash: "apoteker123",
+    role: "APOTEKER",
+    shift: "Shift Pagi",
+    is_active: true,
+    created_at: "2026-10-01T08:05:00.000Z",
+  },
+  {
+    id: 3,
+    full_name: "Budi Santoso",
+    email: "kasir@sima.id",
+    password_hash: "kasir123",
+    role: "KASIR",
+    shift: "Shift Siang",
+    is_active: true,
+    created_at: "2026-10-01T08:10:00.000Z",
+  },
+];
+
+const INITIAL_TRANSACTIONS: TransactionRecord[] = [
+  {
+    id: 1,
+    invoice_number: "INV-20261206-1024",
+    customer_name: "Ibu Siti Aminah",
+    cashier_name: "Budi Santoso",
+    total_amount: 30000,
+    payment_method: "TUNAI",
+    cash_received: 50000,
+    change_amount: 20000,
+    status: "COMPLETED",
+    created_at: "2026-12-06T09:15:00.000Z",
+    items: [
+      {
+        id: 1,
+        transaction_id: 1,
+        item_type: "STANDARD",
+        product_id: 1,
+        item_name: "Paracetamol 500mg",
+        unit_name: "STRIP",
+        quantity: 2,
+        unit_price: 9500,
+        subtotal: 19000,
+      },
+      {
+        id: 2,
+        transaction_id: 1,
+        item_type: "STANDARD",
+        product_id: 6,
+        item_name: "Vitamin C 500mg",
+        unit_name: "STRIP",
+        quantity: 1,
+        unit_price: 11000,
+        subtotal: 11000,
+      },
+    ],
+  },
+  {
+    id: 2,
+    invoice_number: "INV-20261206-2145",
+    customer_name: "Tn. Ahmad Fauzi",
+    cashier_name: "apt. Rina Kusuma",
+    total_amount: 45000,
+    payment_method: "QRIS",
+    cash_received: 45000,
+    change_amount: 0,
+    status: "COMPLETED",
+    created_at: "2026-12-06T14:30:00.000Z",
+    items: [
+      {
+        id: 3,
+        transaction_id: 2,
+        item_type: "RACIKAN",
+        product_id: null,
+        item_name: "Puyer Batuk Pilek Anak",
+        unit_name: "BUNGKUS",
+        quantity: 10,
+        unit_price: 4500,
+        subtotal: 45000,
+        ingredients: [
+          {
+            id: 1,
+            product_id: 1,
+            product_name: "Paracetamol 500mg",
+            unit_name: "TABLET",
+            quantity: 5,
+            quantity_base_unit: 5,
+          },
+          {
+            id: 2,
+            product_id: 3,
+            product_name: "Ambroxol 30mg",
+            unit_name: "TABLET",
+            quantity: 5,
+            quantity_base_unit: 5,
+          },
+          {
+            id: 3,
+            product_id: 4,
+            product_name: "CTM 4mg",
+            unit_name: "TABLET",
+            quantity: 3,
+            quantity_base_unit: 3,
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 3,
+    invoice_number: "INV-20261207-0830",
+    customer_name: "Ny. Dewi Lestari",
+    cashier_name: "Budi Santoso",
+    total_amount: 164000,
+    payment_method: "TRANSFER",
+    cash_received: 164000,
+    change_amount: 0,
+    status: "COMPLETED",
+    created_at: "2026-12-07T02:30:00.000Z",
+    items: [
+      {
+        id: 4,
+        transaction_id: 3,
+        item_type: "STANDARD",
+        product_id: 2,
+        item_name: "Amoxicillin 500mg",
+        unit_name: "BOX",
+        quantity: 1,
+        unit_price: 130000,
+        subtotal: 130000,
+      },
+      {
+        id: 5,
+        transaction_id: 3,
+        item_type: "STANDARD",
+        product_id: 5,
+        item_name: "Cetirizine 10mg",
+        unit_name: "STRIP",
+        quantity: 2,
+        unit_price: 17000,
+        subtotal: 34000,
+      },
+    ],
+  },
+  {
+    id: 4,
+    invoice_number: "INV-20261207-1115",
+    customer_name: "Umum / Walk-in",
+    cashier_name: "dr. Hendra Wijaya",
+    total_amount: 22500,
+    payment_method: "TUNAI",
+    cash_received: 25000,
+    change_amount: 2500,
+    status: "COMPLETED",
+    created_at: "2026-12-07T04:15:00.000Z",
+    items: [
+      {
+        id: 6,
+        transaction_id: 4,
+        item_type: "STANDARD",
+        product_id: 3,
+        item_name: "Ambroxol 30mg",
+        unit_name: "STRIP",
+        quantity: 3,
+        unit_price: 7500,
+        subtotal: 22500,
+      },
+    ],
+  },
+];
+
+const INITIAL_MUTATIONS: StockMutationRecord[] = [
+  {
+    id: 1,
+    product_id: 1,
+    product_name: "Paracetamol 500mg",
+    product_sku: "MED-001",
+    batch_id: 2,
+    batch_number: "B-PCT-202701-02",
+    mutation_type: "PURCHASE_RECEIPT",
+    quantity_delta: 180,
+    stock_before: 0,
+    stock_after: 180,
+    reference_table: "product_batches",
+    reference_id: 2,
+    notes: "Penerimaan stok batch PBF Kimia Farma",
+    created_at: "2026-12-05T08:00:00.000Z",
+  },
+  {
+    id: 2,
+    product_id: 1,
+    product_name: "Paracetamol 500mg",
+    product_sku: "MED-001",
+    batch_id: 2,
+    batch_number: "B-PCT-202701-02",
+    mutation_type: "SALE",
+    quantity_delta: -20,
+    stock_before: 200,
+    stock_after: 180,
+    reference_table: "transactions",
+    reference_id: 1,
+    notes: "Invoice: INV-20261206-1024",
+    created_at: "2026-12-06T09:15:00.000Z",
+  },
+  {
+    id: 3,
+    product_id: 3,
+    product_name: "Ambroxol 30mg",
+    product_sku: "MED-003",
+    batch_id: 5,
+    batch_number: "B-AMB-202612-01",
+    mutation_type: "SALE_RACIKAN",
+    quantity_delta: -5,
+    stock_before: 95,
+    stock_after: 90,
+    reference_table: "transactions",
+    reference_id: 2,
+    notes: "Racikan: Puyer Batuk Pilek Anak",
+    created_at: "2026-12-06T14:30:00.000Z",
+  },
+  {
+    id: 4,
+    product_id: 5,
+    product_name: "Cetirizine 10mg",
+    product_sku: "MED-005",
+    batch_id: 8,
+    batch_number: "B-CET-202610-15",
+    mutation_type: "ADJUSTMENT_OUT",
+    quantity_delta: -5,
+    stock_before: 25,
+    stock_after: 20,
+    reference_table: "product_batches",
+    reference_id: 8,
+    notes: "Karantina / audit batch kedaluwarsa",
+    created_at: "2026-12-07T01:00:00.000Z",
+  },
+  {
+    id: 5,
+    product_id: 2,
+    product_name: "Amoxicillin 500mg",
+    product_sku: "MED-002",
+    batch_id: 4,
+    batch_number: "B-AMX-202703-02",
+    mutation_type: "PURCHASE_RECEIPT",
+    quantity_delta: 250,
+    stock_before: 0,
+    stock_after: 250,
+    reference_table: "product_batches",
+    reference_id: 4,
+    notes: "Restok rutin PBF Enseval",
+    created_at: "2026-12-07T02:00:00.000Z",
+  },
+];
+
+// ============================================================================
+// UNIFIED LOCAL STORE (Synced with localStorage, SSR-safe)
+// ============================================================================
+const STORAGE_KEYS = {
+  PRODUCTS: "sima_store_products",
+  USERS: "sima_store_users",
+  TRANSACTIONS: "sima_store_transactions",
+  MUTATIONS: "sima_store_mutations",
+  AUTH_USER: "sima_auth_user",
+} as const;
+
 let localProducts: Product[] = JSON.parse(JSON.stringify(INITIAL_PRODUCTS));
+let localUsers: AppUser[] = JSON.parse(JSON.stringify(INITIAL_USERS));
+let localTransactions: TransactionRecord[] = JSON.parse(JSON.stringify(INITIAL_TRANSACTIONS));
+let localMutations: StockMutationRecord[] = JSON.parse(JSON.stringify(INITIAL_MUTATIONS));
+
+function cloneData<T>(data: T): T {
+  return JSON.parse(JSON.stringify(data));
+}
+
+function readLocalStore<T>(key: string, memoryFallback: T, seedData: T): T {
+  if (typeof window === "undefined") {
+    return cloneData(memoryFallback);
+  }
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw) as T;
+      return parsed;
+    }
+    const seeded = cloneData(seedData);
+    window.localStorage.setItem(key, JSON.stringify(seeded));
+    return seeded;
+  } catch {
+    return cloneData(memoryFallback);
+  }
+}
+
+function writeLocalStore<T>(key: string, data: T): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(data));
+  } catch (err) {
+    console.warn(`Gagal menyimpan ke localStorage (${key}):`, err);
+  }
+}
+
+function getLocalProducts(): Product[] {
+  const list = readLocalStore<Product[]>(STORAGE_KEYS.PRODUCTS, localProducts, INITIAL_PRODUCTS);
+  localProducts = list.map((p) => {
+    const sortedBatches = [...(p.batches || [])].sort(
+      (a, b) => new Date(a.expiry_date).getTime() - new Date(b.expiry_date).getTime() || a.id - b.id
+    );
+    const totalStock = sortedBatches.reduce((sum, b) => sum + (b.stock_base_unit || 0), 0);
+    return {
+      ...p,
+      batches: sortedBatches,
+      total_stock_base: totalStock,
+    };
+  });
+  return cloneData(localProducts);
+}
+
+function saveLocalProducts(products: Product[]): void {
+  localProducts = products.map((p) => {
+    const sortedBatches = [...(p.batches || [])].sort(
+      (a, b) => new Date(a.expiry_date).getTime() - new Date(b.expiry_date).getTime() || a.id - b.id
+    );
+    const totalStock = sortedBatches.reduce((sum, b) => sum + (b.stock_base_unit || 0), 0);
+    return {
+      ...p,
+      batches: sortedBatches,
+      total_stock_base: totalStock,
+    };
+  });
+  writeLocalStore(STORAGE_KEYS.PRODUCTS, localProducts);
+}
+
+function getLocalUsers(): AppUser[] {
+  localUsers = readLocalStore<AppUser[]>(STORAGE_KEYS.USERS, localUsers, INITIAL_USERS);
+  return cloneData(localUsers);
+}
+
+function saveLocalUsers(users: AppUser[]): void {
+  localUsers = cloneData(users);
+  writeLocalStore(STORAGE_KEYS.USERS, localUsers);
+}
+
+function getLocalTransactions(): TransactionRecord[] {
+  localTransactions = readLocalStore<TransactionRecord[]>(
+    STORAGE_KEYS.TRANSACTIONS,
+    localTransactions,
+    INITIAL_TRANSACTIONS
+  );
+  return cloneData(
+    [...localTransactions].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    )
+  );
+}
+
+function saveLocalTransactions(transactions: TransactionRecord[]): void {
+  localTransactions = cloneData(transactions);
+  writeLocalStore(STORAGE_KEYS.TRANSACTIONS, localTransactions);
+}
+
+function getLocalMutations(): StockMutationRecord[] {
+  localMutations = readLocalStore<StockMutationRecord[]>(
+    STORAGE_KEYS.MUTATIONS,
+    localMutations,
+    INITIAL_MUTATIONS
+  );
+  return cloneData(
+    [...localMutations].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    )
+  );
+}
+
+function saveLocalMutations(mutations: StockMutationRecord[]): void {
+  localMutations = cloneData(mutations);
+  writeLocalStore(STORAGE_KEYS.MUTATIONS, localMutations);
+}
+
+function getTodayDateString(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function getActiveCashierNameFromSession(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEYS.AUTH_USER);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AppUser>;
+    return parsed.full_name || null;
+  } catch {
+    return null;
+  }
+}
+
+function isMissingTableOrColumnError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  const code = error.code || "";
+  const msg = (error.message || "").toLowerCase();
+  return (
+    code === "42P01" ||
+    code === "42703" ||
+    code === "PGRST205" ||
+    code === "PGRST204" ||
+    msg.includes("does not exist") ||
+    msg.includes("schema cache") ||
+    msg.includes("could not find the table")
+  );
+}
+
+function nextNumericId(items: Array<{ id: number }>): number {
+  return items.reduce((max, item) => (item.id > max ? item.id : max), 0) + 1;
+}
 
 /**
  * Fetch all products with their units and batches (sorted by FEFO: expiry_date ASC)
@@ -128,7 +567,7 @@ export async function getProducts(): Promise<Product[]> {
 
     if (error) {
       console.warn("Supabase fetch failed, falling back to local dataset:", error.message);
-      return localProducts;
+      return getLocalProducts();
     }
 
     return (data || []).map((p: any) => {
@@ -150,19 +589,22 @@ export async function getProducts(): Promise<Product[]> {
     });
   }
 
-  // Local fallback
-  return JSON.parse(JSON.stringify(localProducts));
+  // Local unified store
+  return getLocalProducts();
 }
 
 /**
- * Execute checkout: runs Supabase RPC 'checkout_sale' or local FEFO deduction
+ * Execute checkout: runs Supabase RPC 'checkout_sale' or atomic local FEFO deduction
  */
 export async function processCheckout(payload: CheckoutPayload): Promise<{ success: boolean; invoice_number: string }> {
+  const activeCashierName = getActiveCashierNameFromSession();
+
   if (isSupabaseConfigured && supabase) {
     const { data, error } = await supabase.rpc("checkout_sale", {
       payload: {
         invoice_number: payload.invoice_number,
         customer_name: payload.customer_name,
+        cashier_name: activeCashierName,
         payment_method: payload.payment_method,
         cash_received: payload.cash_received,
         change_amount: payload.change_amount,
@@ -189,55 +631,931 @@ export async function processCheckout(payload: CheckoutPayload): Promise<{ succe
     return { success: true, invoice_number: data?.invoice_number || payload.invoice_number };
   }
 
-  // Local FEFO deduction logic
+  // Local atomic FEFO deduction logic (strict expiry check + full rollback on failure)
+  const workingProducts = getLocalProducts();
+  const existingTransactions = getLocalTransactions();
+  const existingMutations = getLocalMutations();
+  const todayStr = getTodayDateString();
+  const nowIso = new Date().toISOString();
+  const newTxId = nextNumericId(existingTransactions);
+
+  let nextItemId =
+    existingTransactions.reduce((max, tx) => {
+      const txMax = (tx.items || []).reduce((m, it) => (it.id > m ? it.id : m), 0);
+      return txMax > max ? txMax : max;
+    }, 0) + 1;
+  let nextMutationId = nextNumericId(existingMutations);
+
+  const txItems: TransactionItemRecord[] = [];
+  const pendingMutations: StockMutationRecord[] = [];
+
   for (const item of payload.items) {
+    const currentItemId = nextItemId++;
+    const txItem: TransactionItemRecord = {
+      id: currentItemId,
+      transaction_id: newTxId,
+      item_type: item.item_type,
+      product_id: item.product_id ?? null,
+      item_name: item.item_name,
+      unit_name: item.unit_name,
+      quantity: item.quantity,
+      unit_price: item.unit_price,
+      subtotal: item.subtotal,
+    };
+
     if (item.item_type === "STANDARD" && item.product_id) {
-      const prod = localProducts.find((p) => p.id === item.product_id);
+      const prod = workingProducts.find((p) => p.id === item.product_id);
       if (!prod) throw new Error(`Produk ID ${item.product_id} tidak ditemukan.`);
       const unit = prod.units.find((u) => u.unit_name.toUpperCase() === item.unit_name.toUpperCase());
       const factor = unit ? unit.conversion_factor : 1;
       let remaining = item.quantity * factor;
 
-      // Sort batches FEFO
-      prod.batches.sort((a, b) => new Date(a.expiry_date).getTime() - new Date(b.expiry_date).getTime());
+      // Sort batches FEFO (earliest expiry first)
+      prod.batches.sort(
+        (a, b) => new Date(a.expiry_date).getTime() - new Date(b.expiry_date).getTime() || a.id - b.id
+      );
 
       for (const batch of prod.batches) {
         if (remaining <= 0) break;
         if (batch.stock_base_unit <= 0) continue;
-        const deduct = Math.min(remaining, batch.stock_base_unit);
-        batch.stock_base_unit -= deduct;
+        // Skip expired batches (expiry_date < today)
+        if (batch.expiry_date < todayStr) continue;
+
+        const stockBefore = batch.stock_base_unit;
+        const deduct = Math.min(remaining, stockBefore);
+        batch.stock_base_unit = stockBefore - deduct;
         remaining -= deduct;
+
+        pendingMutations.push({
+          id: nextMutationId++,
+          product_id: prod.id,
+          product_name: prod.name,
+          product_sku: prod.sku,
+          batch_id: batch.id,
+          batch_number: batch.batch_number,
+          mutation_type: "SALE",
+          quantity_delta: -deduct,
+          stock_before: stockBefore,
+          stock_after: batch.stock_base_unit,
+          reference_table: "transactions",
+          reference_id: newTxId,
+          notes: `Invoice: ${payload.invoice_number}`,
+          created_at: nowIso,
+        });
       }
 
       if (remaining > 0) {
-        throw new Error(`Stok tidak mencukupi untuk ${item.item_name}`);
+        throw new Error(
+          `Stok layak jual (belum kedaluwarsa) tidak mencukupi untuk ${item.item_name}`
+        );
       }
 
       prod.total_stock_base = prod.batches.reduce((sum, b) => sum + b.stock_base_unit, 0);
     } else if (item.item_type === "RACIKAN" && item.ingredients) {
+      txItem.ingredients = item.ingredients.map((ing, idx) => ({
+        id: idx + 1,
+        product_id: ing.product_id,
+        product_name: ing.product_name,
+        unit_name: ing.unit_name,
+        quantity: ing.quantity,
+        quantity_base_unit: ing.base_units,
+      }));
+
       for (const ing of item.ingredients) {
-        const prod = localProducts.find((p) => p.id === ing.product_id);
+        const prod = workingProducts.find((p) => p.id === ing.product_id);
         if (!prod) throw new Error(`Bahan baku ${ing.product_name} tidak ditemukan.`);
         let remaining = ing.base_units;
 
-        prod.batches.sort((a, b) => new Date(a.expiry_date).getTime() - new Date(b.expiry_date).getTime());
+        prod.batches.sort(
+          (a, b) => new Date(a.expiry_date).getTime() - new Date(b.expiry_date).getTime() || a.id - b.id
+        );
 
         for (const batch of prod.batches) {
           if (remaining <= 0) break;
           if (batch.stock_base_unit <= 0) continue;
-          const deduct = Math.min(remaining, batch.stock_base_unit);
-          batch.stock_base_unit -= deduct;
+          // Skip expired batches (expiry_date < today)
+          if (batch.expiry_date < todayStr) continue;
+
+          const stockBefore = batch.stock_base_unit;
+          const deduct = Math.min(remaining, stockBefore);
+          batch.stock_base_unit = stockBefore - deduct;
           remaining -= deduct;
+
+          pendingMutations.push({
+            id: nextMutationId++,
+            product_id: prod.id,
+            product_name: prod.name,
+            product_sku: prod.sku,
+            batch_id: batch.id,
+            batch_number: batch.batch_number,
+            mutation_type: "SALE_RACIKAN",
+            quantity_delta: -deduct,
+            stock_before: stockBefore,
+            stock_after: batch.stock_base_unit,
+            reference_table: "transactions",
+            reference_id: newTxId,
+            notes: `Racikan: ${item.item_name} (${payload.invoice_number})`,
+            created_at: nowIso,
+          });
         }
 
         if (remaining > 0) {
-          throw new Error(`Bahan racikan '${ing.product_name}' tidak mencukupi.`);
+          throw new Error(
+            `Bahan racikan '${ing.product_name}' (stok layak jual) tidak mencukupi.`
+          );
         }
 
         prod.total_stock_base = prod.batches.reduce((sum, b) => sum + b.stock_base_unit, 0);
       }
     }
+
+    txItems.push(txItem);
   }
 
+  // Atomic commit: only persisted when ALL items & ingredients succeed
+  const newTransaction: TransactionRecord = {
+    id: newTxId,
+    invoice_number: payload.invoice_number,
+    customer_name: payload.customer_name || "Umum / Walk-in",
+    cashier_name: activeCashierName || "Apoteker / Kasir",
+    total_amount: payload.total_amount,
+    payment_method: payload.payment_method,
+    cash_received: payload.cash_received,
+    change_amount: payload.change_amount,
+    status: "COMPLETED",
+    created_at: nowIso,
+    items: txItems,
+  };
+
+  saveLocalProducts(workingProducts);
+  saveLocalTransactions([newTransaction, ...existingTransactions]);
+  saveLocalMutations([...pendingMutations, ...existingMutations]);
+
   return { success: true, invoice_number: payload.invoice_number };
+}
+
+// ============================================================================
+// V2 EXTENSIONS: AUTH, STAFF MANAGEMENT, TRANSACTIONS, MUTATIONS & INVENTORY
+// ============================================================================
+
+export async function authenticateUser(email: string, password: string): Promise<AppUser> {
+  const normalizedEmail = email.trim().toLowerCase();
+  const users = await getUsers();
+  const matched = users.find((u) => u.email.toLowerCase() === normalizedEmail);
+
+  if (!matched || matched.password_hash !== password) {
+    throw new Error("Email atau kata sandi tidak valid.");
+  }
+
+  if (!matched.is_active) {
+    throw new Error("Akun Anda sedang dinonaktifkan. Hubungi Admin.");
+  }
+
+  return matched;
+}
+
+export async function getUsers(): Promise<AppUser[]> {
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase
+      .from("app_users")
+      .select("id, full_name, email, password_hash, role, shift, is_active, created_at")
+      .order("id", { ascending: true });
+
+    if (error) {
+      if (isMissingTableOrColumnError(error)) {
+        console.warn("Tabel app_users belum dimigrasi, menggunakan data lokal:", error.message);
+        return getLocalUsers();
+      }
+      console.warn("Gagal mengambil data pengguna Supabase, fallback lokal:", error.message);
+      return getLocalUsers();
+    }
+
+    return (data || []) as AppUser[];
+  }
+
+  return getLocalUsers();
+}
+
+export async function createUser(payload: {
+  full_name: string;
+  email: string;
+  password_hash: string;
+  role: UserRole;
+  shift: string;
+}): Promise<AppUser> {
+  const normalizedEmail = payload.email.trim().toLowerCase();
+  if (!payload.full_name.trim() || !normalizedEmail || !payload.password_hash.trim()) {
+    throw new Error("Nama lengkap, email, dan kata sandi wajib diisi.");
+  }
+
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase
+      .from("app_users")
+      .insert({
+        full_name: payload.full_name.trim(),
+        email: normalizedEmail,
+        password_hash: payload.password_hash,
+        role: payload.role,
+        shift: payload.shift.trim() || "Shift Pagi",
+        is_active: true,
+      })
+      .select("id, full_name, email, password_hash, role, shift, is_active, created_at")
+      .single();
+
+    if (!error && data) {
+      return data as AppUser;
+    }
+
+    if (error && !isMissingTableOrColumnError(error)) {
+      if (error.code === "23505" || error.message.toLowerCase().includes("duplicate")) {
+        throw new Error(`Email ${normalizedEmail} sudah terdaftar.`);
+      }
+      throw new Error(error.message);
+    }
+  }
+
+  const users = getLocalUsers();
+  if (users.some((u) => u.email.toLowerCase() === normalizedEmail)) {
+    throw new Error(`Email ${normalizedEmail} sudah terdaftar.`);
+  }
+
+  const newUser: AppUser = {
+    id: nextNumericId(users),
+    full_name: payload.full_name.trim(),
+    email: normalizedEmail,
+    password_hash: payload.password_hash,
+    role: payload.role,
+    shift: payload.shift.trim() || "Shift Pagi",
+    is_active: true,
+    created_at: new Date().toISOString(),
+  };
+
+  saveLocalUsers([...users, newUser]);
+  return newUser;
+}
+
+export async function updateUser(
+  id: number,
+  payload: {
+    full_name?: string;
+    role?: UserRole;
+    shift?: string;
+    password_hash?: string;
+  }
+): Promise<AppUser> {
+  const updates: Record<string, string> = {};
+  if (payload.full_name !== undefined && payload.full_name.trim()) {
+    updates.full_name = payload.full_name.trim();
+  }
+  if (payload.role !== undefined) {
+    updates.role = payload.role;
+  }
+  if (payload.shift !== undefined && payload.shift.trim()) {
+    updates.shift = payload.shift.trim();
+  }
+  if (payload.password_hash !== undefined && payload.password_hash.trim()) {
+    updates.password_hash = payload.password_hash;
+  }
+
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase
+      .from("app_users")
+      .update(updates)
+      .eq("id", id)
+      .select("id, full_name, email, password_hash, role, shift, is_active, created_at")
+      .single();
+
+    if (!error && data) {
+      return data as AppUser;
+    }
+
+    if (error && !isMissingTableOrColumnError(error)) {
+      throw new Error(error.message);
+    }
+  }
+
+  const users = getLocalUsers();
+  const idx = users.findIndex((u) => u.id === id);
+  if (idx === -1) {
+    throw new Error("Staf tidak ditemukan.");
+  }
+
+  const updated: AppUser = {
+    ...users[idx],
+    ...updates,
+    role: (updates.role as UserRole) || users[idx].role,
+  };
+  users[idx] = updated;
+  saveLocalUsers(users);
+  return updated;
+}
+
+export async function toggleUserStatus(id: number, is_active: boolean): Promise<AppUser> {
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase
+      .from("app_users")
+      .update({ is_active })
+      .eq("id", id)
+      .select("id, full_name, email, password_hash, role, shift, is_active, created_at")
+      .single();
+
+    if (!error && data) {
+      return data as AppUser;
+    }
+
+    if (error && !isMissingTableOrColumnError(error)) {
+      throw new Error(error.message);
+    }
+  }
+
+  const users = getLocalUsers();
+  const idx = users.findIndex((u) => u.id === id);
+  if (idx === -1) {
+    throw new Error("Staf tidak ditemukan.");
+  }
+
+  users[idx] = { ...users[idx], is_active };
+  saveLocalUsers(users);
+  return users[idx];
+}
+
+export async function getTransactions(): Promise<TransactionRecord[]> {
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase
+      .from("transactions")
+      .select(`
+        id, invoice_number, customer_name, cashier_name, total_amount, payment_method,
+        cash_received, change_amount, status, notes, created_at,
+        items:transaction_items(
+          id, transaction_id, item_type, product_id, item_name, unit_name, quantity, unit_price, subtotal,
+          ingredients:racikan_ingredients(
+            id, product_id, unit_name, quantity, quantity_base_unit,
+            product:products(name)
+          )
+        )
+      `)
+      .order("created_at", { ascending: false });
+
+    if (!error && data) {
+      return (data as any[]).map((tx) => ({
+        id: tx.id,
+        invoice_number: tx.invoice_number,
+        customer_name: tx.customer_name || "Umum / Walk-in",
+        cashier_name: tx.cashier_name || null,
+        total_amount: Number(tx.total_amount || 0),
+        payment_method: tx.payment_method,
+        cash_received: Number(tx.cash_received || 0),
+        change_amount: Number(tx.change_amount || 0),
+        status: tx.status || "COMPLETED",
+        notes: tx.notes || null,
+        created_at: tx.created_at,
+        items: (tx.items || []).map((item: any) => ({
+          id: item.id,
+          transaction_id: item.transaction_id,
+          item_type: item.item_type,
+          product_id: item.product_id,
+          item_name: item.item_name,
+          unit_name: item.unit_name,
+          quantity: item.quantity,
+          unit_price: Number(item.unit_price || 0),
+          subtotal: Number(item.subtotal || 0),
+          ingredients: (item.ingredients || []).map((ing: any) => ({
+            id: ing.id,
+            product_id: ing.product_id,
+            product_name: ing.product?.name || `Produk #${ing.product_id}`,
+            unit_name: ing.unit_name,
+            quantity: ing.quantity,
+            quantity_base_unit: ing.quantity_base_unit,
+          })),
+        })),
+      }));
+    }
+
+    // Retry without cashier_name if migration_v2 hasn't been executed yet
+    if (error && isMissingTableOrColumnError(error)) {
+      const retry = await supabase
+        .from("transactions")
+        .select(`
+          id, invoice_number, customer_name, total_amount, payment_method,
+          cash_received, change_amount, status, notes, created_at,
+          items:transaction_items(
+            id, transaction_id, item_type, product_id, item_name, unit_name, quantity, unit_price, subtotal,
+            ingredients:racikan_ingredients(
+              id, product_id, unit_name, quantity, quantity_base_unit,
+              product:products(name)
+            )
+          )
+        `)
+        .order("created_at", { ascending: false });
+
+      if (!retry.error && retry.data) {
+        return (retry.data as any[]).map((tx) => ({
+          id: tx.id,
+          invoice_number: tx.invoice_number,
+          customer_name: tx.customer_name || "Umum / Walk-in",
+          cashier_name: null,
+          total_amount: Number(tx.total_amount || 0),
+          payment_method: tx.payment_method,
+          cash_received: Number(tx.cash_received || 0),
+          change_amount: Number(tx.change_amount || 0),
+          status: tx.status || "COMPLETED",
+          notes: tx.notes || null,
+          created_at: tx.created_at,
+          items: (tx.items || []).map((item: any) => ({
+            id: item.id,
+            transaction_id: item.transaction_id,
+            item_type: item.item_type,
+            product_id: item.product_id,
+            item_name: item.item_name,
+            unit_name: item.unit_name,
+            quantity: item.quantity,
+            unit_price: Number(item.unit_price || 0),
+            subtotal: Number(item.subtotal || 0),
+            ingredients: (item.ingredients || []).map((ing: any) => ({
+              id: ing.id,
+              product_id: ing.product_id,
+              product_name: ing.product?.name || `Produk #${ing.product_id}`,
+              unit_name: ing.unit_name,
+              quantity: ing.quantity,
+              quantity_base_unit: ing.quantity_base_unit,
+            })),
+          })),
+        }));
+      }
+    }
+
+    if (error) {
+      console.warn("Gagal mengambil transaksi Supabase, fallback lokal:", error.message);
+      return getLocalTransactions();
+    }
+  }
+
+  return getLocalTransactions();
+}
+
+export async function getStockMutations(): Promise<StockMutationRecord[]> {
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase
+      .from("stock_mutations")
+      .select(`
+        id, product_id, batch_id, mutation_type, quantity_delta,
+        stock_before, stock_after, reference_table, reference_id, notes, created_at,
+        product:products(name, sku),
+        batch:product_batches(batch_number)
+      `)
+      .order("created_at", { ascending: false });
+
+    if (!error && data) {
+      return (data as any[]).map((m) => ({
+        id: m.id,
+        product_id: m.product_id,
+        product_name: m.product?.name || `Produk #${m.product_id}`,
+        product_sku: m.product?.sku || "-",
+        batch_id: m.batch_id,
+        batch_number: m.batch?.batch_number || `Batch #${m.batch_id}`,
+        mutation_type: m.mutation_type,
+        quantity_delta: m.quantity_delta,
+        stock_before: m.stock_before,
+        stock_after: m.stock_after,
+        reference_table: m.reference_table,
+        reference_id: m.reference_id,
+        notes: m.notes,
+        created_at: m.created_at,
+      }));
+    }
+
+    if (error) {
+      console.warn("Gagal mengambil mutasi stok Supabase, fallback lokal:", error.message);
+      return getLocalMutations();
+    }
+  }
+
+  return getLocalMutations();
+}
+
+export async function createProductWithUnits(payload: CreateProductPayload): Promise<Product> {
+  const cleanSku = payload.sku.trim().toUpperCase();
+  const cleanName = payload.name.trim();
+  const cleanCategory = payload.category.trim() || "Obat Bebas";
+  const cleanBaseUnit = payload.base_unit.trim().toUpperCase();
+
+  if (!cleanSku || !cleanName || !cleanBaseUnit) {
+    throw new Error("SKU, nama obat, dan satuan dasar wajib diisi.");
+  }
+  if (!payload.units || payload.units.length === 0) {
+    throw new Error("Minimal satu konfigurasi satuan harga wajib diisi.");
+  }
+
+  const normalizedUnits = payload.units.map((u) => ({
+    unit_name: u.unit_name.trim().toUpperCase(),
+    conversion_factor: Math.max(1, Number(u.conversion_factor) || 1),
+    price: Math.max(0, Number(u.price) || 0),
+    is_base_unit: Boolean(u.is_base_unit),
+  }));
+
+  if (isSupabaseConfigured && supabase) {
+    const { data: prodData, error: prodErr } = await supabase
+      .from("products")
+      .insert({
+        sku: cleanSku,
+        name: cleanName,
+        category: cleanCategory,
+        base_unit: cleanBaseUnit,
+        min_stock_alert: Math.max(0, Number(payload.min_stock_alert) || 20),
+        is_active: true,
+      })
+      .select("id, sku, name, category, base_unit, min_stock_alert")
+      .single();
+
+    if (prodErr) {
+      if (prodErr.code === "23505") {
+        throw new Error(`SKU ${cleanSku} sudah digunakan.`);
+      }
+      if (!isMissingTableOrColumnError(prodErr)) {
+        throw new Error(prodErr.message);
+      }
+    }
+
+    if (prodData) {
+      const { data: unitsData, error: unitErr } = await supabase
+        .from("product_units")
+        .insert(
+          normalizedUnits.map((u) => ({
+            product_id: prodData.id,
+            unit_name: u.unit_name,
+            conversion_factor: u.conversion_factor,
+            price: u.price,
+            is_base_unit: u.is_base_unit,
+          }))
+        )
+        .select("id, product_id, unit_name, conversion_factor, price, is_base_unit");
+
+      if (unitErr) {
+        throw new Error(unitErr.message);
+      }
+
+      const batches: Product["batches"] = [];
+      if (
+        payload.initial_batch &&
+        payload.initial_batch.batch_number.trim() &&
+        payload.initial_batch.expiry_date &&
+        payload.initial_batch.stock_base_unit > 0
+      ) {
+        const initQty = Math.floor(payload.initial_batch.stock_base_unit);
+        const { data: batchData, error: batchErr } = await supabase
+          .from("product_batches")
+          .insert({
+            product_id: prodData.id,
+            batch_number: payload.initial_batch.batch_number.trim().toUpperCase(),
+            expiry_date: payload.initial_batch.expiry_date,
+            stock_base_unit: initQty,
+          })
+          .select("id, product_id, batch_number, expiry_date, stock_base_unit")
+          .single();
+
+        if (batchErr) {
+          throw new Error(batchErr.message);
+        }
+
+        if (batchData) {
+          batches.push(batchData);
+          await supabase.from("stock_mutations").insert({
+            product_id: prodData.id,
+            batch_id: batchData.id,
+            mutation_type: "PURCHASE_RECEIPT",
+            quantity_delta: initQty,
+            stock_before: 0,
+            stock_after: initQty,
+            reference_table: "product_batches",
+            reference_id: batchData.id,
+            notes: `Stok awal obat baru (${cleanSku})`,
+          });
+        }
+      }
+
+      return {
+        id: prodData.id,
+        sku: prodData.sku,
+        name: prodData.name,
+        category: prodData.category,
+        base_unit: prodData.base_unit,
+        min_stock_alert: prodData.min_stock_alert,
+        units: unitsData || [],
+        batches,
+        total_stock_base: batches.reduce((s, b) => s + b.stock_base_unit, 0),
+      };
+    }
+  }
+
+  // Local unified store
+  const products = getLocalProducts();
+  if (products.some((p) => p.sku.toUpperCase() === cleanSku)) {
+    throw new Error(`SKU ${cleanSku} sudah terdaftar.`);
+  }
+
+  const newProductId = nextNumericId(products);
+  let nextUnitId =
+    products.reduce((max, p) => {
+      const m = p.units.reduce((um, u) => (u.id > um ? u.id : um), 0);
+      return m > max ? m : max;
+    }, 0) + 1;
+  let nextBatchId =
+    products.reduce((max, p) => {
+      const m = p.batches.reduce((bm, b) => (b.id > bm ? b.id : bm), 0);
+      return m > max ? m : max;
+    }, 0) + 1;
+
+  const newUnits = normalizedUnits.map((u) => ({
+    id: nextUnitId++,
+    product_id: newProductId,
+    unit_name: u.unit_name,
+    conversion_factor: u.conversion_factor,
+    price: u.price,
+    is_base_unit: u.is_base_unit,
+  }));
+
+  const newBatches: Product["batches"] = [];
+  const mutations = getLocalMutations();
+  const nowIso = new Date().toISOString();
+
+  if (
+    payload.initial_batch &&
+    payload.initial_batch.batch_number.trim() &&
+    payload.initial_batch.expiry_date &&
+    payload.initial_batch.stock_base_unit > 0
+  ) {
+    const initQty = Math.floor(payload.initial_batch.stock_base_unit);
+    const batchNumber = payload.initial_batch.batch_number.trim().toUpperCase();
+    const batchId = nextBatchId++;
+    newBatches.push({
+      id: batchId,
+      product_id: newProductId,
+      batch_number: batchNumber,
+      expiry_date: payload.initial_batch.expiry_date,
+      stock_base_unit: initQty,
+    });
+
+    mutations.unshift({
+      id: nextNumericId(mutations),
+      product_id: newProductId,
+      product_name: cleanName,
+      product_sku: cleanSku,
+      batch_id: batchId,
+      batch_number: batchNumber,
+      mutation_type: "PURCHASE_RECEIPT",
+      quantity_delta: initQty,
+      stock_before: 0,
+      stock_after: initQty,
+      reference_table: "product_batches",
+      reference_id: batchId,
+      notes: `Stok awal obat baru (${cleanSku})`,
+      created_at: nowIso,
+    });
+    saveLocalMutations(mutations);
+  }
+
+  const newProduct: Product = {
+    id: newProductId,
+    sku: cleanSku,
+    name: cleanName,
+    category: cleanCategory,
+    base_unit: cleanBaseUnit,
+    min_stock_alert: Math.max(0, Number(payload.min_stock_alert) || 20),
+    units: newUnits,
+    batches: newBatches,
+    total_stock_base: newBatches.reduce((sum, b) => sum + b.stock_base_unit, 0),
+  };
+
+  saveLocalProducts([...products, newProduct]);
+  return newProduct;
+}
+
+export async function addProductBatch(payload: AddBatchPayload): Promise<void> {
+  const cleanBatchNumber = payload.batch_number.trim().toUpperCase();
+  const qty = Math.floor(Number(payload.quantity_base_unit) || 0);
+
+  if (!cleanBatchNumber || !payload.expiry_date || qty <= 0) {
+    throw new Error("Nomor batch, tanggal kedaluwarsa, dan jumlah stok (> 0) wajib diisi.");
+  }
+
+  if (isSupabaseConfigured && supabase) {
+    // Check if batch already exists for this product
+    const { data: existingBatch, error: findErr } = await supabase
+      .from("product_batches")
+      .select("id, stock_base_unit")
+      .eq("product_id", payload.product_id)
+      .eq("batch_number", cleanBatchNumber)
+      .maybeSingle();
+
+    if (findErr && !isMissingTableOrColumnError(findErr)) {
+      throw new Error(findErr.message);
+    }
+
+    if (!findErr) {
+      let batchId: number;
+      let stockBefore = 0;
+      let stockAfter = qty;
+
+      if (existingBatch) {
+        stockBefore = existingBatch.stock_base_unit;
+        stockAfter = stockBefore + qty;
+        const { error: updErr } = await supabase
+          .from("product_batches")
+          .update({
+            stock_base_unit: stockAfter,
+            expiry_date: payload.expiry_date,
+          })
+          .eq("id", existingBatch.id);
+
+        if (updErr) throw new Error(updErr.message);
+        batchId = existingBatch.id;
+      } else {
+        const { data: insBatch, error: insErr } = await supabase
+          .from("product_batches")
+          .insert({
+            product_id: payload.product_id,
+            batch_number: cleanBatchNumber,
+            expiry_date: payload.expiry_date,
+            stock_base_unit: qty,
+          })
+          .select("id")
+          .single();
+
+        if (insErr) throw new Error(insErr.message);
+        batchId = insBatch.id;
+      }
+
+      const { error: mutErr } = await supabase.from("stock_mutations").insert({
+        product_id: payload.product_id,
+        batch_id: batchId,
+        mutation_type: "PURCHASE_RECEIPT",
+        quantity_delta: qty,
+        stock_before: stockBefore,
+        stock_after: stockAfter,
+        reference_table: "product_batches",
+        reference_id: batchId,
+        notes: payload.notes?.trim() || `Restok batch ${cleanBatchNumber}`,
+      });
+
+      if (mutErr) throw new Error(mutErr.message);
+      return;
+    }
+  }
+
+  // Local unified store
+  const products = getLocalProducts();
+  const prod = products.find((p) => p.id === payload.product_id);
+  if (!prod) throw new Error("Obat tidak ditemukan.");
+
+  const mutations = getLocalMutations();
+  const nowIso = new Date().toISOString();
+  const existing = prod.batches.find(
+    (b) => b.batch_number.toUpperCase() === cleanBatchNumber
+  );
+
+  let batchId: number;
+  let stockBefore = 0;
+  let stockAfter = qty;
+
+  if (existing) {
+    batchId = existing.id;
+    stockBefore = existing.stock_base_unit;
+    stockAfter = stockBefore + qty;
+    existing.stock_base_unit = stockAfter;
+    existing.expiry_date = payload.expiry_date;
+  } else {
+    batchId =
+      products.reduce((max, p) => {
+        const m = p.batches.reduce((bm, b) => (b.id > bm ? b.id : bm), 0);
+        return m > max ? m : max;
+      }, 0) + 1;
+    prod.batches.push({
+      id: batchId,
+      product_id: prod.id,
+      batch_number: cleanBatchNumber,
+      expiry_date: payload.expiry_date,
+      stock_base_unit: qty,
+    });
+  }
+
+  prod.batches.sort(
+    (a, b) => new Date(a.expiry_date).getTime() - new Date(b.expiry_date).getTime() || a.id - b.id
+  );
+  prod.total_stock_base = prod.batches.reduce((sum, b) => sum + b.stock_base_unit, 0);
+
+  mutations.unshift({
+    id: nextNumericId(mutations),
+    product_id: prod.id,
+    product_name: prod.name,
+    product_sku: prod.sku,
+    batch_id: batchId,
+    batch_number: cleanBatchNumber,
+    mutation_type: "PURCHASE_RECEIPT",
+    quantity_delta: qty,
+    stock_before: stockBefore,
+    stock_after: stockAfter,
+    reference_table: "product_batches",
+    reference_id: batchId,
+    notes: payload.notes?.trim() || `Restok batch ${cleanBatchNumber}`,
+    created_at: nowIso,
+  });
+
+  saveLocalProducts(products);
+  saveLocalMutations(mutations);
+}
+
+export async function adjustBatchStock(payload: AdjustStockPayload): Promise<void> {
+  const qty = Math.floor(Number(payload.quantity) || 0);
+  if (qty <= 0) {
+    throw new Error("Jumlah penyesuaian harus lebih dari 0.");
+  }
+
+  if (isSupabaseConfigured && supabase) {
+    const { data: batchData, error: batchErr } = await supabase
+      .from("product_batches")
+      .select("id, product_id, batch_number, stock_base_unit")
+      .eq("id", payload.batch_id)
+      .eq("product_id", payload.product_id)
+      .single();
+
+    if (batchErr && !isMissingTableOrColumnError(batchErr)) {
+      throw new Error(batchErr.message);
+    }
+
+    if (batchData) {
+      const stockBefore = batchData.stock_base_unit;
+      const delta = payload.adjustment_type === "ADJUSTMENT_IN" ? qty : -qty;
+      const stockAfter = stockBefore + delta;
+
+      if (stockAfter < 0) {
+        throw new Error(
+          `Stok batch ${batchData.batch_number} hanya tersisa ${stockBefore}, tidak cukup untuk dikurangi ${qty}.`
+        );
+      }
+
+      const { error: updErr } = await supabase
+        .from("product_batches")
+        .update({ stock_base_unit: stockAfter })
+        .eq("id", batchData.id);
+
+      if (updErr) throw new Error(updErr.message);
+
+      const { error: mutErr } = await supabase.from("stock_mutations").insert({
+        product_id: payload.product_id,
+        batch_id: batchData.id,
+        mutation_type: payload.adjustment_type,
+        quantity_delta: delta,
+        stock_before: stockBefore,
+        stock_after: stockAfter,
+        reference_table: "product_batches",
+        reference_id: batchData.id,
+        notes: payload.notes.trim() || "Penyesuaian Stock Opname",
+      });
+
+      if (mutErr) throw new Error(mutErr.message);
+      return;
+    }
+  }
+
+  // Local unified store
+  const products = getLocalProducts();
+  const prod = products.find((p) => p.id === payload.product_id);
+  if (!prod) throw new Error("Obat tidak ditemukan.");
+
+  const batch = prod.batches.find((b) => b.id === payload.batch_id);
+  if (!batch) throw new Error("Batch tidak ditemukan.");
+
+  const stockBefore = batch.stock_base_unit;
+  const delta = payload.adjustment_type === "ADJUSTMENT_IN" ? qty : -qty;
+  const stockAfter = stockBefore + delta;
+
+  if (stockAfter < 0) {
+    throw new Error(
+      `Stok batch ${batch.batch_number} hanya tersisa ${stockBefore} ${prod.base_unit}, tidak cukup untuk dikurangi ${qty}.`
+    );
+  }
+
+  batch.stock_base_unit = stockAfter;
+  prod.total_stock_base = prod.batches.reduce((sum, b) => sum + b.stock_base_unit, 0);
+
+  const mutations = getLocalMutations();
+  mutations.unshift({
+    id: nextNumericId(mutations),
+    product_id: prod.id,
+    product_name: prod.name,
+    product_sku: prod.sku,
+    batch_id: batch.id,
+    batch_number: batch.batch_number,
+    mutation_type: payload.adjustment_type,
+    quantity_delta: delta,
+    stock_before: stockBefore,
+    stock_after: stockAfter,
+    reference_table: "product_batches",
+    reference_id: batch.id,
+    notes: payload.notes.trim() || "Penyesuaian Stock Opname",
+    created_at: new Date().toISOString(),
+  });
+
+  saveLocalProducts(products);
+  saveLocalMutations(mutations);
 }
