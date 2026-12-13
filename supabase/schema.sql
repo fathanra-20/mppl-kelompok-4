@@ -122,6 +122,8 @@ CREATE OR REPLACE FUNCTION checkout_sale(payload JSONB)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public, pg_temp
+SET timezone = 'Asia/Jakarta'
 AS $$
 DECLARE
     v_invoice VARCHAR(50);
@@ -147,6 +149,11 @@ BEGIN
     v_cash_received := COALESCE((payload->>'cash_received')::NUMERIC, 0);
     v_change_amount := COALESCE((payload->>'change_amount')::NUMERIC, 0);
     v_total_amount := (payload->>'total_amount')::NUMERIC;
+
+    -- Reject underpaid cash transactions server-side (defense in depth)
+    IF v_payment_method = 'TUNAI' AND v_cash_received < v_total_amount THEN
+        RAISE EXCEPTION 'Uang tunai diterima (%) kurang dari total tagihan (%)', v_cash_received, v_total_amount;
+    END IF;
 
     -- 1. Insert Transaction Header
     INSERT INTO transactions (
@@ -189,11 +196,12 @@ BEGIN
             v_needed_base_units := v_item.quantity * v_factor;
             v_remaining_deduct := v_needed_base_units;
 
-            -- Deduct via FEFO
+            -- Deduct via FEFO (strictly non-expired batches: expiry_date >= CURRENT_DATE)
             FOR v_batch IN 
                 SELECT id, stock_base_unit 
                 FROM product_batches 
                 WHERE product_id = v_item.product_id AND stock_base_unit > 0 
+                  AND expiry_date >= CURRENT_DATE
                 ORDER BY expiry_date ASC, id ASC 
                 FOR UPDATE 
             LOOP
@@ -246,10 +254,12 @@ BEGIN
 
                 v_remaining_deduct := v_needed_base_units;
 
+                -- Deduct via FEFO (strictly non-expired batches: expiry_date >= CURRENT_DATE)
                 FOR v_batch IN 
                     SELECT id, stock_base_unit 
                     FROM product_batches 
                     WHERE product_id = v_ing.product_id AND stock_base_unit > 0 
+                      AND expiry_date >= CURRENT_DATE
                     ORDER BY expiry_date ASC, id ASC 
                     FOR UPDATE 
                 LOOP

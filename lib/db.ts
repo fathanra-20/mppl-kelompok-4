@@ -597,6 +597,17 @@ export async function getProducts(): Promise<Product[]> {
  * Execute checkout: runs Supabase RPC 'checkout_sale' or atomic local FEFO deduction
  */
 export async function processCheckout(payload: CheckoutPayload): Promise<{ success: boolean; invoice_number: string }> {
+  if (payload.items.length === 0) {
+    throw new Error("Keranjang belanja kosong.");
+  }
+
+  if (
+    payload.payment_method === "TUNAI" &&
+    payload.cash_received < payload.total_amount
+  ) {
+    throw new Error("Uang tunai diterima kurang dari total tagihan.");
+  }
+
   const activeCashierName = getActiveCashierNameFromSession();
 
   if (isSupabaseConfigured && supabase) {

@@ -1,6 +1,6 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
-import type { ProductUnit } from "./types";
+import type { ProductBatch, ProductUnit } from "./types";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -15,11 +15,35 @@ export function formatRupiah(amount: number): string {
   }).format(amount);
 }
 
+/**
+ * Parses a DATE string (YYYY-MM-DD) as a local calendar date.
+ * Avoids the UTC-midnight shift caused by `new Date("YYYY-MM-DD")`, which
+ * previously made a batch expiring "today" look expired for most of the day.
+ */
+function parseDateOnly(value: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value.trim());
+  if (!match) return null;
+  const parsed = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+/**
+ * Whole calendar days until expiry. 0 means "expires today", negative means
+ * "already expired". A batch is still saleable on its expiry date, matching
+ * the FEFO rule `expiry_date >= CURRENT_DATE` used by the Supabase RPC.
+ */
 export function getDaysRemaining(expiryDateStr: string): number {
-  const expiry = new Date(expiryDateStr);
+  const expiry = parseDateOnly(expiryDateStr);
+  if (!expiry) return Number.NaN;
   const now = new Date();
-  const diffTime = expiry.getTime() - now.getTime();
-  return Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((expiry.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+}
+
+export function isBatchExpired(expiryDateStr: string): boolean {
+  const days = getDaysRemaining(expiryDateStr);
+  // Invalid dates are treated as expired so unknown stock is never sold.
+  return Number.isNaN(days) || days < 0;
 }
 
 export function getExpiryStatus(expiryDateStr: string): {
@@ -30,11 +54,20 @@ export function getExpiryStatus(expiryDateStr: string): {
 } {
   const days = getDaysRemaining(expiryDateStr);
 
-  if (days <= 0) {
+  if (Number.isNaN(days) || days < 0) {
     return {
       status: "EXPIRED",
       label: "Kadaluarsa",
       badgeClass: "bg-red-500/10 text-red-600 border-red-500/30",
+      days,
+    };
+  }
+
+  if (days === 0) {
+    return {
+      status: "CRITICAL",
+      label: "Berakhir hari ini",
+      badgeClass: "bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/40 font-semibold",
       days,
     };
   }
@@ -63,6 +96,14 @@ export function getExpiryStatus(expiryDateStr: string): {
     badgeClass: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
     days,
   };
+}
+
+export function getSaleableStockBase(batches: ProductBatch[]): number {
+  return batches.reduce(
+    (total, batch) =>
+      total + (isBatchExpired(batch.expiry_date) ? 0 : Math.max(0, batch.stock_base_unit)),
+    0
+  );
 }
 
 /**

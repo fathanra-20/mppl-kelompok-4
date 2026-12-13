@@ -35,6 +35,8 @@ CREATE OR REPLACE FUNCTION checkout_sale(payload JSONB)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public, pg_temp
+SET timezone = 'Asia/Jakarta'
 AS $$
 DECLARE
     v_invoice VARCHAR(50);
@@ -62,6 +64,11 @@ BEGIN
     v_cash_received := COALESCE((payload->>'cash_received')::NUMERIC, 0);
     v_change_amount := COALESCE((payload->>'change_amount')::NUMERIC, 0);
     v_total_amount := (payload->>'total_amount')::NUMERIC;
+
+    -- Reject underpaid cash transactions server-side (defense in depth)
+    IF v_payment_method = 'TUNAI' AND v_cash_received < v_total_amount THEN
+        RAISE EXCEPTION 'Uang tunai diterima (%) kurang dari total tagihan (%)', v_cash_received, v_total_amount;
+    END IF;
 
     -- 1. Insert Transaction Header (with optional cashier_name)
     INSERT INTO transactions (
@@ -206,3 +213,55 @@ BEGIN
     );
 END;
 $$;
+
+-- 4. RLS access for the client application (Supabase anon key)
+ALTER TABLE products ENABLE ROW LEVEL SECURITY;
+ALTER TABLE product_units ENABLE ROW LEVEL SECURITY;
+ALTER TABLE product_batches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE transactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE transaction_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE racikan_ingredients ENABLE ROW LEVEL SECURITY;
+ALTER TABLE stock_mutations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app_users ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "sima_client_products_access" ON products;
+CREATE POLICY "sima_client_products_access" ON products
+    FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
+
+DROP POLICY IF EXISTS "sima_client_product_units_access" ON product_units;
+CREATE POLICY "sima_client_product_units_access" ON product_units
+    FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
+
+DROP POLICY IF EXISTS "sima_client_product_batches_access" ON product_batches;
+CREATE POLICY "sima_client_product_batches_access" ON product_batches
+    FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
+
+DROP POLICY IF EXISTS "sima_client_transactions_access" ON transactions;
+CREATE POLICY "sima_client_transactions_access" ON transactions
+    FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
+
+DROP POLICY IF EXISTS "sima_client_transaction_items_access" ON transaction_items;
+CREATE POLICY "sima_client_transaction_items_access" ON transaction_items
+    FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
+
+DROP POLICY IF EXISTS "sima_client_racikan_ingredients_access" ON racikan_ingredients;
+CREATE POLICY "sima_client_racikan_ingredients_access" ON racikan_ingredients
+    FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
+
+DROP POLICY IF EXISTS "sima_client_stock_mutations_access" ON stock_mutations;
+CREATE POLICY "sima_client_stock_mutations_access" ON stock_mutations
+    FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
+
+DROP POLICY IF EXISTS "sima_client_app_users_access" ON app_users;
+CREATE POLICY "sima_client_app_users_access" ON app_users
+    FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+    products, product_units, product_batches, transactions, transaction_items,
+    racikan_ingredients, stock_mutations, app_users
+TO anon, authenticated;
+GRANT USAGE, SELECT ON SEQUENCE
+    products_id_seq, product_units_id_seq, product_batches_id_seq, transactions_id_seq,
+    transaction_items_id_seq, racikan_ingredients_id_seq, stock_mutations_id_seq, app_users_id_seq
+TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION checkout_sale(JSONB) TO anon, authenticated;

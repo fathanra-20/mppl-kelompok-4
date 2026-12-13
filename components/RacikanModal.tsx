@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Plus, Trash2, X, Sparkles, AlertCircle } from "lucide-react";
 import type { Product, CartItem, CartIngredient } from "@/lib/types";
-import { formatRupiah } from "@/lib/utils";
+import { formatRupiah, getSaleableStockBase } from "@/lib/utils";
 
 interface RacikanModalProps {
   isOpen: boolean;
@@ -24,20 +24,75 @@ export function RacikanModal({ isOpen, onClose, products, onAddRacikan }: Racika
   const [packageUnit, setPackageUnit] = useState("Bungkus");
   const [pricePerPackage, setPricePerPackage] = useState(3500);
 
-  // Initialize with at least 2 default ingredient rows
-  const [ingredients, setIngredients] = useState<IngredientRow[]>([
-    { productId: products[0]?.id || 1, unitName: "TABLET", quantity: 5 },
-    { productId: products[2]?.id || 3, unitName: "TABLET", quantity: 5 },
-  ]);
+  const [ingredients, setIngredients] = useState<IngredientRow[]>([]);
+
+  useEffect(() => {
+    if (products.length === 0 || ingredients.length > 0) return;
+    setIngredients(
+      products.slice(0, 2).map((product) => ({
+        productId: product.id,
+        unitName:
+          product.units.find((unit) => unit.is_base_unit)?.unit_name ||
+          product.units[0]?.unit_name ||
+          product.base_unit,
+        quantity: 5,
+      }))
+    );
+  }, [products, ingredients.length]);
+
+  const saleableStockByProduct = new Map(
+    products.map((product) => [product.id, getSaleableStockBase(product.batches)])
+  );
+  const ingredientNeedsByProduct = new Map<number, number>();
+  for (const row of ingredients) {
+    const product = products.find((candidate) => candidate.id === row.productId);
+    const unit = product?.units.find(
+      (candidate) => candidate.unit_name.toUpperCase() === row.unitName.toUpperCase()
+    );
+    if (product && unit && row.quantity > 0) {
+      ingredientNeedsByProduct.set(
+        product.id,
+        (ingredientNeedsByProduct.get(product.id) || 0) + row.quantity * unit.conversion_factor
+      );
+    }
+  }
+  const ingredientShortages = [...ingredientNeedsByProduct.entries()].flatMap(
+    ([productId, neededBase]) => {
+      const product = products.find((candidate) => candidate.id === productId);
+      const available = saleableStockByProduct.get(productId) || 0;
+      return product && neededBase > available
+        ? [{ product, neededBase, available }]
+        : [];
+    }
+  );
+  const hasInvalidIngredients = ingredients.some((row) => {
+    const product = products.find((candidate) => candidate.id === row.productId);
+    return (
+      !product ||
+      !product.units.some(
+        (unit) => unit.unit_name.toUpperCase() === row.unitName.toUpperCase()
+      ) ||
+      row.quantity <= 0
+    );
+  });
+  const canSubmit =
+    compoundName.trim().length > 0 &&
+    ingredients.length > 0 &&
+    !hasInvalidIngredients &&
+    ingredientShortages.length === 0;
 
   if (!isOpen) return null;
 
   const handleAddIngredient = () => {
     const firstProd = products[0];
     if (firstProd) {
+      const baseUnitName =
+        firstProd.units.find((unit) => unit.is_base_unit)?.unit_name ||
+        firstProd.units[0]?.unit_name ||
+        firstProd.base_unit;
       setIngredients([
         ...ingredients,
-        { productId: firstProd.id, unitName: firstProd.base_unit, quantity: 1 },
+        { productId: firstProd.id, unitName: baseUnitName, quantity: 1 },
       ]);
     }
   };
@@ -63,6 +118,7 @@ export function RacikanModal({ isOpen, onClose, products, onAddRacikan }: Racika
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canSubmit) return;
 
     // Map ingredients to CartIngredient format with base units calculated
     const resolvedIngredients: CartIngredient[] = ingredients.map((row) => {
@@ -196,10 +252,9 @@ export function RacikanModal({ isOpen, onClose, products, onAddRacikan }: Racika
             <div className="space-y-2.5">
               {ingredients.map((row, idx) => {
                 const prod = products.find((p) => p.id === row.productId);
-                const unit = prod?.units.find((u) => u.unit_name === row.unitName);
-                const factor = unit?.conversion_factor || 1;
-                const neededBase = row.quantity * factor;
-                const isOutOfStock = prod ? neededBase > prod.total_stock_base : false;
+                const availableStock = prod ? saleableStockByProduct.get(prod.id) || 0 : 0;
+                const totalNeeded = prod ? ingredientNeedsByProduct.get(prod.id) || 0 : 0;
+                const isOutOfStock = !prod || totalNeeded > availableStock;
 
                 return (
                   <div
@@ -215,7 +270,7 @@ export function RacikanModal({ isOpen, onClose, products, onAddRacikan }: Racika
                       >
                         {products.map((p) => (
                           <option key={p.id} value={p.id}>
-                            {p.name} (Stok: {p.total_stock_base} {p.base_unit})
+                            {p.name} (Stok layak jual: {saleableStockByProduct.get(p.id) || 0} {p.base_unit})
                           </option>
                         ))}
                       </select>
@@ -262,7 +317,7 @@ export function RacikanModal({ isOpen, onClose, products, onAddRacikan }: Racika
                     {isOutOfStock && (
                       <div className="w-full flex items-center gap-1 text-[11px] text-rose-600 font-medium">
                         <AlertCircle className="h-3 w-3" />
-                        Stok tidak cukup (butuh {neededBase} {prod?.base_unit}, tersedia {prod?.total_stock_base})
+                        Stok layak jual tidak cukup (kebutuhan total {totalNeeded} {prod?.base_unit}, tersedia {availableStock})
                       </div>
                     )}
                   </div>
@@ -270,6 +325,29 @@ export function RacikanModal({ isOpen, onClose, products, onAddRacikan }: Racika
               })}
             </div>
           </div>
+
+          {(!compoundName.trim() ||
+            ingredients.length === 0 ||
+            hasInvalidIngredients ||
+            ingredientShortages.length > 0) && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/5 p-3 text-xs text-rose-700 dark:text-rose-300"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div>
+                {!compoundName.trim() && <p>Nama racikan wajib diisi.</p>}
+                {ingredients.length === 0 && <p>Tambahkan minimal satu bahan racikan.</p>}
+                {hasInvalidIngredients && <p>Pilih produk dan satuan bahan yang valid.</p>}
+                {ingredientShortages.map(({ product, neededBase, available }) => (
+                  <p key={product.id}>
+                    Stok layak jual {product.name} kurang: butuh {neededBase} {product.base_unit},
+                    tersedia {available}.
+                  </p>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Subtotal preview */}
           <div className="flex items-center justify-between p-3 rounded-lg bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-500/20">
@@ -290,7 +368,8 @@ export function RacikanModal({ isOpen, onClose, products, onAddRacikan }: Racika
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-all"
+              disabled={!canSubmit}
+              className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50 text-white text-xs font-bold shadow-sm transition-all"
             >
               + Masukkan ke Kasir
             </button>

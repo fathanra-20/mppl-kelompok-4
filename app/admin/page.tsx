@@ -48,7 +48,7 @@ import type {
   UserRole,
   CreateProductUnitInput,
 } from "@/lib/types";
-import { formatRupiah, formatStockHierarchy, getExpiryStatus } from "@/lib/utils";
+import { formatRupiah, formatStockHierarchy, getExpiryStatus, getSaleableStockBase } from "@/lib/utils";
 import { useAuth } from "@/components/AuthProvider";
 import { ReceiptModal } from "@/components/ReceiptModal";
 
@@ -118,6 +118,7 @@ function getRoleBadge(role: UserRole): string {
 
 export default function AdminDashboardPage() {
   const { user: currentUser } = useAuth();
+  const canManageStaff = currentUser?.role === "ADMIN";
   const [activeTab, setActiveTab] = useState<AdminTab>("overview");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -218,10 +219,14 @@ export default function AdminDashboardPage() {
   // DERIVED KPI & OVERVIEW ANALYTICS
   // ============================================================================
   const overviewStats = useMemo(() => {
-    const totalRevenue = transactions.reduce((sum, tx) => sum + tx.total_amount, 0);
-    const totalTransactions = transactions.length;
+    const completedTransactions = transactions.filter(
+      (transaction) => transaction.status.toUpperCase() === "COMPLETED"
+    );
+    const totalRevenue = completedTransactions.reduce((sum, tx) => sum + tx.total_amount, 0);
+    const totalTransactions = completedTransactions.length;
     const totalSku = products.length;
     const totalBaseUnits = products.reduce((sum, p) => sum + p.total_stock_base, 0);
+    const activeStaff = staffList.filter((staff) => staff.is_active).length;
 
     let criticalOrExpiredBatches = 0;
     let warningBatches = 0;
@@ -237,11 +242,12 @@ export default function AdminDashboardPage() {
     }> = [];
 
     for (const p of products) {
-      if (p.total_stock_base <= p.min_stock_alert) {
+      const saleableStock = getSaleableStockBase(p.batches);
+      if (saleableStock <= p.min_stock_alert) {
         lowStockProducts += 1;
         priorityAlerts.push({
           product: p,
-          reason: `Stok di bawah buffer min (${p.total_stock_base}/${p.min_stock_alert} ${p.base_unit})`,
+          reason: `Stok layak jual di bawah buffer min (${saleableStock}/${p.min_stock_alert} ${p.base_unit})`,
           severity: "LOW",
         });
       }
@@ -275,7 +281,7 @@ export default function AdminDashboardPage() {
     }
 
     const paymentBreakdown = (["TUNAI", "QRIS", "TRANSFER"] as const).map((method) => {
-      const matching = transactions.filter((tx) => tx.payment_method === method);
+      const matching = completedTransactions.filter((tx) => tx.payment_method === method);
       const amount = matching.reduce((s, tx) => s + tx.total_amount, 0);
       const pct = totalRevenue > 0 ? Math.round((amount / totalRevenue) * 100) : 0;
       return {
@@ -291,6 +297,7 @@ export default function AdminDashboardPage() {
       totalTransactions,
       totalSku,
       totalBaseUnits,
+      activeStaff,
       criticalOrExpiredBatches,
       warningBatches,
       lowStockProducts,
@@ -298,7 +305,7 @@ export default function AdminDashboardPage() {
       priorityAlerts,
       paymentBreakdown,
     };
-  }, [products, transactions]);
+  }, [products, staffList, transactions]);
 
   // ============================================================================
   // FILTERED TABLES
@@ -391,6 +398,7 @@ export default function AdminDashboardPage() {
   };
 
   const openAddStaffModal = () => {
+    if (!canManageStaff) return;
     setStaffName("");
     setStaffEmail("");
     setStaffPassword("");
@@ -400,6 +408,7 @@ export default function AdminDashboardPage() {
   };
 
   const openEditStaffModal = (staff: AppUser) => {
+    if (!canManageStaff) return;
     setEditingStaff(staff);
     setStaffName(staff.full_name);
     setStaffEmail(staff.email);
@@ -484,6 +493,10 @@ export default function AdminDashboardPage() {
 
   const handleCreateStaff = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageStaff) {
+      showToast("error", "Hanya ADMIN yang dapat mengubah akun staf.");
+      return;
+    }
     setSubmitting(true);
     try {
       await createUser({
@@ -505,6 +518,10 @@ export default function AdminDashboardPage() {
 
   const handleUpdateStaff = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageStaff) {
+      showToast("error", "Hanya ADMIN yang dapat mengubah akun staf.");
+      return;
+    }
     if (!editingStaff) return;
     setSubmitting(true);
     try {
@@ -525,6 +542,10 @@ export default function AdminDashboardPage() {
   };
 
   const handleToggleStaffStatus = async (staff: AppUser) => {
+    if (!canManageStaff) {
+      showToast("error", "Hanya ADMIN yang dapat mengubah akun staf.");
+      return;
+    }
     if (currentUser && currentUser.id === staff.id) {
       showToast("error", "Anda tidak dapat menonaktifkan akun yang sedang login.");
       return;
@@ -687,7 +708,7 @@ export default function AdminDashboardPage() {
                     <span className="font-mono font-semibold text-foreground">
                       {overviewStats.totalBaseUnits.toLocaleString("id-ID")}
                     </span>{" "}
-                    total unit dasar tersedia
+                    total unit dasar tercatat
                   </p>
                 </div>
 
@@ -979,7 +1000,8 @@ export default function AdminDashboardPage() {
                         </tr>
                       ) : (
                         filteredProducts.map((p) => {
-                          const isLow = p.total_stock_base <= p.min_stock_alert;
+                          const saleableStock = getSaleableStockBase(p.batches);
+                          const isLow = saleableStock <= p.min_stock_alert;
                           return (
                             <tr key={p.id} className="hover:bg-muted/20">
                               <td className="px-4 py-3.5 align-top">
@@ -1002,6 +1024,11 @@ export default function AdminDashboardPage() {
                                 <div className="text-[11px] text-muted-foreground mt-0.5">
                                   &asymp; {formatStockHierarchy(p.total_stock_base, p.units)}
                                 </div>
+                                {saleableStock !== p.total_stock_base && (
+                                  <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400 mt-0.5">
+                                    Layak jual: {saleableStock.toLocaleString("id-ID")} {p.base_unit}
+                                  </div>
+                                )}
                                 {isLow && (
                                   <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-600 text-[10px] font-semibold">
                                     Min Buffer: {p.min_stock_alert}
@@ -1241,15 +1268,14 @@ export default function AdminDashboardPage() {
                         <th className="px-4 py-3">Obat</th>
                         <th className="px-4 py-3">No. Batch</th>
                         <th className="px-4 py-3">Tipe Mutasi</th>
-                        <th className="px-4 py-3 text-right">Delta</th>
-                        <th className="px-4 py-3 text-right">Stok Sebelum &rarr; Sesudah</th>
+                        <th className="px-4 py-3 text-right">Sebelum &rarr; Delta &rarr; Sesudah</th>
                         <th className="px-4 py-3">Keterangan</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border">
                       {filteredMutations.length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="px-4 py-10 text-center text-muted-foreground">
+                          <td colSpan={6} className="px-4 py-10 text-center text-muted-foreground">
                             Belum ada log mutasi stok yang sesuai.
                           </td>
                         </tr>
@@ -1278,15 +1304,12 @@ export default function AdminDashboardPage() {
                                   {badge.label}
                                 </span>
                               </td>
-                              <td
-                                className={`px-4 py-3 text-right font-mono font-extrabold ${
-                                  isPositive ? "text-emerald-600" : "text-rose-600"
-                                }`}
-                              >
-                                {isPositive ? `+${m.quantity_delta}` : m.quantity_delta}
-                              </td>
                               <td className="px-4 py-3 text-right font-mono text-foreground whitespace-nowrap">
-                                {m.stock_before} &rarr; <span className="font-bold">{m.stock_after}</span>
+                                {m.stock_before} &rarr;{" "}
+                                <span className={`font-extrabold ${isPositive ? "text-emerald-600" : "text-rose-600"}`}>
+                                  {isPositive ? `+${m.quantity_delta}` : m.quantity_delta}
+                                </span>{" "}
+                                &rarr; <span className="font-bold">{m.stock_after}</span>
                               </td>
                               <td className="px-4 py-3 text-muted-foreground max-w-xs truncate">
                                 {m.notes || "-"}
@@ -1311,17 +1334,24 @@ export default function AdminDashboardPage() {
                 <div>
                   <h2 className="text-sm font-bold text-foreground">Daftar Pengguna &amp; Hak Akses</h2>
                   <p className="text-[11px] text-muted-foreground">
-                    Kelola akun Admin, Apoteker, dan Kasir beserta pembagian shift kerja.
+                    {canManageStaff
+                      ? "Kelola akun Admin, Apoteker, dan Kasir beserta pembagian shift kerja."
+                      : "Mode hanya baca. Hanya ADMIN yang dapat mengubah akun staf."}{" "}
+                    <span className="font-semibold text-foreground">
+                      {overviewStats.activeStaff}/{staffList.length} akun aktif.
+                    </span>
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={openAddStaffModal}
-                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm"
-                >
-                  <UserPlus className="h-4 w-4" />
-                  Tambah Staf
-                </button>
+                {canManageStaff && (
+                  <button
+                    type="button"
+                    onClick={openAddStaffModal}
+                    className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm"
+                  >
+                    <UserPlus className="h-4 w-4" />
+                    Tambah Staf
+                  </button>
+                )}
               </div>
 
               <div className="rounded-xl border border-border bg-card shadow-sm overflow-hidden">
@@ -1378,36 +1408,40 @@ export default function AdminDashboardPage() {
                               </span>
                             </td>
                             <td className="px-4 py-3 text-right">
-                              <div className="inline-flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => openEditStaffModal(staff)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-border bg-background hover:bg-muted text-[11px] font-semibold"
-                                >
-                                  <Pencil className="h-3 w-3 text-sky-600" />
-                                  Edit
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isSelf}
-                                  onClick={() => handleToggleStaffStatus(staff)}
-                                  title={
-                                    isSelf
-                                      ? "Tidak dapat menonaktifkan akun Anda sendiri"
-                                      : staff.is_active
-                                      ? "Nonaktifkan Staf"
-                                      : "Aktifkan Staf"
-                                  }
-                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-semibold disabled:opacity-40 disabled:cursor-not-allowed ${
-                                    staff.is_active
-                                      ? "border-rose-500/30 text-rose-600 hover:bg-rose-500/10"
-                                      : "border-emerald-500/30 text-emerald-600 hover:bg-emerald-500/10"
-                                  }`}
-                                >
-                                  <Power className="h-3 w-3" />
-                                  {staff.is_active ? "Nonaktifkan" : "Aktifkan"}
-                                </button>
-                              </div>
+                              {canManageStaff ? (
+                                <div className="inline-flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditStaffModal(staff)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-border bg-background hover:bg-muted text-[11px] font-semibold"
+                                  >
+                                    <Pencil className="h-3 w-3 text-sky-600" />
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isSelf}
+                                    onClick={() => handleToggleStaffStatus(staff)}
+                                    title={
+                                      isSelf
+                                        ? "Tidak dapat menonaktifkan akun Anda sendiri"
+                                        : staff.is_active
+                                        ? "Nonaktifkan Staf"
+                                        : "Aktifkan Staf"
+                                    }
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-semibold disabled:opacity-40 disabled:cursor-not-allowed ${
+                                      staff.is_active
+                                        ? "border-rose-500/30 text-rose-600 hover:bg-rose-500/10"
+                                        : "border-emerald-500/30 text-emerald-600 hover:bg-emerald-500/10"
+                                    }`}
+                                  >
+                                    <Power className="h-3 w-3" />
+                                    {staff.is_active ? "Nonaktifkan" : "Aktifkan"}
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-muted-foreground">Hanya baca</span>
+                              )}
                             </td>
                           </tr>
                         );
@@ -1921,7 +1955,7 @@ export default function AdminDashboardPage() {
       {/* =====================================================================
           MODAL: TAMBAH STAF
           ===================================================================== */}
-      {isAddStaffOpen && (
+      {isAddStaffOpen && canManageStaff && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4">
           <div className="w-full max-w-md rounded-2xl border border-border bg-card shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between px-5 py-4 border-b border-border bg-muted/30">
@@ -2021,7 +2055,7 @@ export default function AdminDashboardPage() {
       {/* =====================================================================
           MODAL: EDIT STAF
           ===================================================================== */}
-      {editingStaff && (
+      {editingStaff && canManageStaff && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4">
           <div className="w-full max-w-md rounded-2xl border border-border bg-card shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between px-5 py-4 border-b border-border bg-muted/30">

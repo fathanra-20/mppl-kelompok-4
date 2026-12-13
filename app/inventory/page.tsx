@@ -6,17 +6,19 @@ import {
   Package,
   AlertOctagon,
   AlertTriangle,
-  CheckCircle,
-  Filter,
   Layers,
-  ArrowUpDown,
   Calendar,
-  Sparkles,
   Info,
+  X,
 } from "lucide-react";
 import { getProducts } from "@/lib/db";
-import type { Product, ProductBatch } from "@/lib/types";
-import { formatRupiah, formatStockHierarchy, getExpiryStatus } from "@/lib/utils";
+import type { Product } from "@/lib/types";
+import {
+  formatRupiah,
+  formatStockHierarchy,
+  getExpiryStatus,
+  getSaleableStockBase,
+} from "@/lib/utils";
 
 export default function InventoryPage() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -39,6 +41,15 @@ export default function InventoryPage() {
     load();
   }, []);
 
+  useEffect(() => {
+    if (!selectedProduct) return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSelectedProduct(null);
+    };
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, [selectedProduct]);
+
   // Compute Inventory-wide FEFO Statistics
   const stats = useMemo(() => {
     let totalBaseUnits = 0;
@@ -48,7 +59,7 @@ export default function InventoryPage() {
 
     for (const p of products) {
       totalBaseUnits += p.total_stock_base;
-      if (p.total_stock_base <= p.min_stock_alert) {
+      if (getSaleableStockBase(p.batches) <= p.min_stock_alert) {
         lowStockProducts += 1;
       }
       for (const b of p.batches) {
@@ -79,18 +90,26 @@ export default function InventoryPage() {
       if (!matchSearch) return false;
 
       if (statusFilter === "ALL") return true;
-      if (statusFilter === "LOW_STOCK") return p.total_stock_base <= p.min_stock_alert;
+      if (statusFilter === "LOW_STOCK")
+        return getSaleableStockBase(p.batches) <= p.min_stock_alert;
 
-      // Filter by batch status
+      // Filter by batch status; the "CRITICAL" pill covers critical and expired batches
       const hasStatus = p.batches.some((b) => {
         if (b.stock_base_unit <= 0) return false;
         const exp = getExpiryStatus(b.expiry_date);
+        if (statusFilter === "CRITICAL") {
+          return exp.status === "CRITICAL" || exp.status === "EXPIRED";
+        }
         return exp.status === statusFilter;
       });
 
       return hasStatus;
     });
   }, [products, searchQuery, statusFilter]);
+
+  const selectedSaleableStock = selectedProduct
+    ? getSaleableStockBase(selectedProduct.batches)
+    : 0;
 
   return (
     <div className="min-h-[calc(100vh-4rem)] p-6 space-y-6 bg-background">
@@ -127,7 +146,7 @@ export default function InventoryPage() {
 
         <div className="p-4 rounded-xl border border-rose-500/20 bg-rose-500/5 shadow-sm space-y-1">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-rose-700 dark:text-rose-400">Batch Kritis (&lt; 30 Hari)</span>
+            <span className="text-xs font-semibold text-rose-700 dark:text-rose-400">Batch Kritis &amp; ED</span>
             <AlertOctagon className="h-4 w-4 text-rose-600" />
           </div>
           <p className="text-2xl font-extrabold font-mono text-rose-600">{stats.criticalBatches}</p>
@@ -170,14 +189,16 @@ export default function InventoryPage() {
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
           {[
             { id: "ALL", label: "Semua" },
-            { id: "CRITICAL", label: "Kritis (< 30 Hari)" },
+            { id: "CRITICAL", label: "Kritis / ED" },
             { id: "WARNING", label: "Peringatan (< 90 Hari)" },
             { id: "SAFE", label: "Aman" },
             { id: "LOW_STOCK", label: "Stok Menipis" },
           ].map((f) => (
             <button
               key={f.id}
-              onClick={() => setStatusFilter(f.id as any)}
+              onClick={() =>
+                setStatusFilter(f.id as "ALL" | "CRITICAL" | "WARNING" | "SAFE" | "LOW_STOCK")
+              }
               className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all ${
                 statusFilter === f.id
                   ? "bg-emerald-600 text-white shadow-sm"
@@ -218,10 +239,29 @@ export default function InventoryPage() {
                 </tr>
               ) : (
                 filteredProducts.map((p) => {
-                  const isLow = p.total_stock_base <= p.min_stock_alert;
+                  const saleableStock = getSaleableStockBase(p.batches);
+                  const isLow = saleableStock <= p.min_stock_alert;
+                  const fefoTargetId = p.batches.find(
+                    (batch) =>
+                      batch.stock_base_unit > 0 &&
+                      getExpiryStatus(batch.expiry_date).status !== "EXPIRED"
+                  )?.id;
 
                   return (
-                    <tr key={p.id} className="hover:bg-muted/30 transition-colors">
+                    <tr
+                      key={p.id}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Lihat detail ${p.name}`}
+                      onClick={() => setSelectedProduct(p)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          setSelectedProduct(p);
+                        }
+                      }}
+                      className="cursor-pointer hover:bg-muted/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-600 transition-colors"
+                    >
                       {/* Name & SKU */}
                       <td className="px-4 py-3.5 align-top">
                         <div className="font-bold text-foreground text-sm">{p.name}</div>
@@ -255,6 +295,11 @@ export default function InventoryPage() {
                         <div className="text-[11px] text-muted-foreground mt-0.5">
                           ≈ {formatStockHierarchy(p.total_stock_base, p.units)}
                         </div>
+                        {saleableStock !== p.total_stock_base && (
+                          <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400 mt-0.5">
+                            Layak jual: {saleableStock.toLocaleString("id-ID")} {p.base_unit}
+                          </div>
+                        )}
                         {isLow && (
                           <span className="inline-block mt-1 text-[10px] font-semibold text-rose-600 bg-rose-50 dark:bg-rose-950 px-1.5 py-0.5 rounded">
                             Min Buffer: {p.min_stock_alert}
@@ -265,9 +310,10 @@ export default function InventoryPage() {
                       {/* FEFO Batches Visualization */}
                       <td className="px-4 py-3.5 align-top">
                         <div className="space-y-1.5 min-w-[280px]">
-                          {p.batches.map((batch, bIdx) => {
+                          {p.batches.map((batch) => {
                             const exp = getExpiryStatus(batch.expiry_date);
-                            const isFefoTarget = bIdx === 0 && batch.stock_base_unit > 0;
+                            const isFefoTarget =
+                              batch.id === fefoTargetId && batch.stock_base_unit > 0;
 
                             return (
                               <div
@@ -334,6 +380,175 @@ export default function InventoryPage() {
           </table>
         </div>
       </div>
+
+      {selectedProduct && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setSelectedProduct(null);
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="inventory-detail-title"
+            className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl"
+          >
+            <header className="flex items-start justify-between gap-4 border-b border-border bg-muted/30 px-5 py-4">
+              <div>
+                <h2 id="inventory-detail-title" className="text-base font-bold text-foreground">
+                  {selectedProduct.name}
+                </h2>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  <span className="font-mono font-semibold">{selectedProduct.sku}</span>
+                  {" · "}
+                  {selectedProduct.category}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Tutup detail produk"
+                onClick={() => setSelectedProduct(null)}
+                className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </header>
+
+            <div className="overflow-y-auto p-5">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-lg border border-border bg-background p-3">
+                  <p className="text-[11px] text-muted-foreground">Batas minimum stok</p>
+                  <p className="mt-1 font-mono text-sm font-bold text-foreground">
+                    {selectedProduct.min_stock_alert} {selectedProduct.base_unit}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-border bg-background p-3">
+                  <p className="text-[11px] text-muted-foreground">Total stok tercatat</p>
+                  <p className="mt-1 font-mono text-sm font-bold text-foreground">
+                    {selectedProduct.total_stock_base.toLocaleString("id-ID")} {selectedProduct.base_unit}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-border bg-background p-3">
+                  <p className="text-[11px] text-muted-foreground">Stok layak jual</p>
+                  <p
+                    className={`mt-1 font-mono text-sm font-bold ${
+                      selectedSaleableStock <= selectedProduct.min_stock_alert
+                        ? "text-rose-600"
+                        : "text-emerald-600"
+                    }`}
+                  >
+                    {selectedSaleableStock.toLocaleString("id-ID")} {selectedProduct.base_unit}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-border bg-background p-3">
+                  <p className="text-[11px] text-muted-foreground">Satuan dasar</p>
+                  <p className="mt-1 font-mono text-sm font-bold text-foreground">
+                    {selectedProduct.base_unit}
+                  </p>
+                </div>
+              </div>
+
+              {selectedSaleableStock <= selectedProduct.min_stock_alert && (
+                <p
+                  role="status"
+                  className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/5 px-3 py-2 text-[11px] font-semibold text-rose-600"
+                >
+                  Stok layak jual berada di bawah batas minimum ({selectedProduct.min_stock_alert}{" "}
+                  {selectedProduct.base_unit}). Segera lakukan restok.
+                </p>
+              )}
+
+              <section className="mt-5">
+                <h3 className="text-sm font-bold text-foreground">Satuan dan harga</h3>
+                <div className="mt-2 overflow-x-auto rounded-lg border border-border">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-muted/50 text-muted-foreground">
+                      <tr>
+                        <th className="px-3 py-2 font-semibold">Satuan</th>
+                        <th className="px-3 py-2 text-right font-semibold">Konversi</th>
+                        <th className="px-3 py-2 text-right font-semibold">Harga</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {selectedProduct.units.map((unit) => (
+                        <tr key={unit.id}>
+                          <td className="px-3 py-2 font-medium text-foreground">
+                            {unit.unit_name}
+                            {unit.is_base_unit && (
+                              <span className="ml-2 text-[10px] text-emerald-700 dark:text-emerald-400">
+                                Dasar
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono text-foreground">
+                            {unit.conversion_factor} {selectedProduct.base_unit}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono font-semibold text-foreground">
+                            {formatRupiah(unit.price)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section className="mt-5">
+                <h3 className="text-sm font-bold text-foreground">
+                  Semua batch <span className="font-mono text-muted-foreground">({selectedProduct.batches.length})</span>
+                </h3>
+                {selectedProduct.batches.length === 0 ? (
+                  <p className="mt-2 rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground">
+                    Belum ada batch untuk produk ini.
+                  </p>
+                ) : (
+                  <div className="mt-2 overflow-x-auto rounded-lg border border-border">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-muted/50 text-muted-foreground">
+                        <tr>
+                          <th className="px-3 py-2 font-semibold">Nomor batch</th>
+                          <th className="px-3 py-2 font-semibold">Kedaluwarsa</th>
+                          <th className="px-3 py-2 text-right font-semibold">Stok</th>
+                          <th className="px-3 py-2 text-right font-semibold">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {selectedProduct.batches.map((batch) => {
+                          const expiry = getExpiryStatus(batch.expiry_date);
+                          return (
+                            <tr key={batch.id}>
+                              <td className="px-3 py-2 font-mono font-semibold text-foreground">
+                                {batch.batch_number}
+                              </td>
+                              <td className="px-3 py-2 text-muted-foreground">{batch.expiry_date}</td>
+                              <td className="px-3 py-2 text-right font-mono font-semibold text-foreground">
+                                {batch.stock_base_unit} {selectedProduct.base_unit}
+                              </td>
+                              <td className="px-3 py-2 text-right">
+                                <div className="inline-flex flex-wrap justify-end gap-1">
+                                  <span className={`inline-block rounded border px-2 py-0.5 text-[10px] ${expiry.badgeClass}`}>
+                                    {expiry.label}
+                                  </span>
+                                  {batch.stock_base_unit <= 0 && (
+                                    <span className="inline-block rounded border border-border bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
+                                      Stok 0
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

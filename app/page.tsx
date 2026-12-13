@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import {
   Search,
   Plus,
@@ -16,11 +16,14 @@ import {
   Receipt,
 } from "lucide-react";
 import { getProducts, processCheckout } from "@/lib/db";
-import type { Product, CartItem } from "@/lib/types";
-import { formatRupiah, formatStockHierarchy } from "@/lib/utils";
+import type { Product, CartItem, TransactionItemRecord, TransactionRecord } from "@/lib/types";
+import { formatRupiah, formatStockHierarchy, getSaleableStockBase } from "@/lib/utils";
 import { RacikanModal } from "@/components/RacikanModal";
+import { ReceiptModal } from "@/components/ReceiptModal";
+import { useAuth } from "@/components/AuthProvider";
 
 export default function PosPage() {
+  const { user: currentUser } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
@@ -32,7 +35,11 @@ export default function PosPage() {
   const [isRacikanModalOpen, setIsRacikanModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [checkoutSuccess, setCheckoutSuccess] = useState<{ invoice: string; total: number } | null>(null);
+  const [receiptTransaction, setReceiptTransaction] = useState<TransactionRecord | null>(null);
+  const [isReceiptOpen, setIsReceiptOpen] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const submittingRef = useRef(false);
 
   // Generated client-side only, biar ga hydration mismatch (Math.random beda di server vs client)
   const [invoiceNumber, setInvoiceNumber] = useState("");
@@ -41,7 +48,7 @@ export default function PosPage() {
     setInvoiceNumber(`INV-${dateStr}-${Math.floor(1000 + Math.random() * 9000)}`);
   }, [checkoutSuccess]);
   
-  const loadCatalog = async () => {
+  const loadCatalog = useCallback(async () => {
     try {
       const data = await getProducts();
       setProducts(data);
@@ -50,11 +57,11 @@ export default function PosPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadCatalog();
-  }, []);
+  }, [loadCatalog]);
 
   // Filter products by search and category
   const categories = useMemo(() => {
@@ -152,28 +159,70 @@ export default function PosPage() {
     return cart.reduce((acc, item) => acc + item.subtotal, 0);
   }, [cart]);
 
+  const isCashPaymentValid = paymentMethod !== "TUNAI" || cashReceived >= totalAmount;
+
   const changeAmount = useMemo(() => {
     if (paymentMethod !== "TUNAI" || cashReceived < totalAmount) return 0;
     return cashReceived - totalAmount;
   }, [paymentMethod, cashReceived, totalAmount]);
 
   // Execute checkout
-  const handleCheckout = async () => {
+  const handleCheckout = useCallback(async () => {
+    if (submittingRef.current) return;
     if (cart.length === 0) return;
+    if (!isCashPaymentValid) {
+      setErrorMessage("Uang diterima belum mencukupi total tagihan.");
+      return;
+    }
+    submittingRef.current = true;
     setErrorMessage(null);
     setIsSubmitting(true);
 
     try {
+      const cashPaid = paymentMethod === "TUNAI" ? cashReceived : totalAmount;
       const result = await processCheckout({
         invoice_number: invoiceNumber,
         customer_name: customerName,
         payment_method: paymentMethod,
-        cash_received: paymentMethod === "TUNAI" ? (cashReceived || totalAmount) : totalAmount,
+        cash_received: cashPaid,
         change_amount: changeAmount,
         total_amount: totalAmount,
         items: cart,
       });
 
+      const receiptItems: TransactionItemRecord[] = cart.map((item, index) => ({
+        id: index + 1,
+        transaction_id: 0,
+        item_type: item.item_type,
+        product_id: item.product_id ?? null,
+        item_name: item.item_name,
+        unit_name: item.unit_name,
+        quantity: item.quantity,
+        unit_price: item.unit_price,
+        subtotal: item.subtotal,
+        ingredients: (item.ingredients || []).map((ingredient, ingredientIndex) => ({
+          id: ingredientIndex + 1,
+          product_id: ingredient.product_id,
+          product_name: ingredient.product_name,
+          unit_name: ingredient.unit_name,
+          quantity: ingredient.quantity,
+          quantity_base_unit: ingredient.base_units,
+        })),
+      }));
+      const receipt: TransactionRecord = {
+        id: 0,
+        invoice_number: result.invoice_number,
+        customer_name: customerName.trim() || "Umum / Walk-in",
+        cashier_name: currentUser?.full_name || null,
+        total_amount: totalAmount,
+        payment_method: paymentMethod,
+        cash_received: cashPaid,
+        change_amount: changeAmount,
+        status: "COMPLETED",
+        created_at: new Date().toISOString(),
+        items: receiptItems,
+      };
+      setReceiptTransaction(receipt);
       setCheckoutSuccess({
         invoice: result.invoice_number,
         total: totalAmount,
@@ -181,12 +230,57 @@ export default function PosPage() {
       setCart([]);
       setCashReceived(0);
       await loadCatalog(); // Refresh stock counts in background
-    } catch (err: any) {
-      setErrorMessage(err.message || "Gagal memproses transaksi.");
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Gagal memproses transaksi.");
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
-  };
+  }, [
+    cart,
+    invoiceNumber,
+    customerName,
+    paymentMethod,
+    cashReceived,
+    changeAmount,
+    totalAmount,
+    isCashPaymentValid,
+    currentUser?.full_name,
+    loadCatalog,
+  ]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      // Never hijack shortcuts while a modal is open or a receipt is shown.
+      if (isRacikanModalOpen || isReceiptOpen || checkoutSuccess) return;
+
+      if (event.key === "F2") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+
+      if (event.key === "F9") {
+        event.preventDefault();
+        if (cart.length === 0 || submittingRef.current) return;
+        if (!isCashPaymentValid) {
+          setErrorMessage("Uang diterima belum mencukupi total tagihan.");
+          return;
+        }
+        void handleCheckout();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    cart.length,
+    isCashPaymentValid,
+    isRacikanModalOpen,
+    isReceiptOpen,
+    checkoutSuccess,
+    handleCheckout,
+  ]);
 
   return (
     <div className="flex h-[calc(100vh-4rem)] overflow-hidden bg-background">
@@ -200,6 +294,7 @@ export default function PosPage() {
             <div className="relative flex-1">
               <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
               <input
+                ref={searchInputRef}
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -248,8 +343,9 @@ export default function PosPage() {
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {filteredProducts.map((p) => {
-                const isOutOfStock = p.total_stock_base <= 0;
-                const isLowStock = p.total_stock_base <= p.min_stock_alert;
+                const saleableStock = getSaleableStockBase(p.batches);
+                const isOutOfStock = saleableStock <= 0;
+                const isLowStock = saleableStock <= p.min_stock_alert;
                 const baseUnit = p.units.find((u) => u.is_base_unit) || p.units[0];
 
                 return (
@@ -273,10 +369,10 @@ export default function PosPage() {
                       <div className="mt-1 text-xs text-muted-foreground">
                         Stok:{" "}
                         <span className={`font-semibold ${isLowStock ? "text-rose-600" : "text-foreground"}`}>
-                          {p.total_stock_base} {p.base_unit}
+                          {saleableStock} {p.base_unit}
                         </span>{" "}
                         <span className="text-[10px] text-muted-foreground/80">
-                          ({formatStockHierarchy(p.total_stock_base, p.units)})
+                          ({formatStockHierarchy(saleableStock, p.units)})
                         </span>
                       </div>
                     </div>
@@ -440,7 +536,7 @@ export default function PosPage() {
               return (
                 <button
                   key={p.id}
-                  onClick={() => setPaymentMethod(p.id as any)}
+                  onClick={() => setPaymentMethod(p.id as "TUNAI" | "QRIS" | "TRANSFER")}
                   className={`flex items-center justify-center gap-1.5 py-1.5 rounded-md transition-all ${
                     paymentMethod === p.id
                       ? "bg-card text-foreground shadow-sm"
@@ -469,7 +565,11 @@ export default function PosPage() {
                   className="w-32 h-8 px-2 text-right text-xs font-mono font-bold rounded border border-input bg-background focus:ring-1 focus:ring-emerald-500"
                 />
               </div>
-              {cashReceived > 0 && (
+              {cashReceived < totalAmount ? (
+                <p role="alert" className="text-[11px] font-semibold text-rose-600">
+                  Uang diterima kurang {formatRupiah(totalAmount - cashReceived)} dari total tagihan.
+                </p>
+              ) : (
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-muted-foreground font-medium">Kembalian:</span>
                   <span
@@ -494,7 +594,7 @@ export default function PosPage() {
 
           {/* Big Pay Button */}
           <button
-            disabled={cart.length === 0 || isSubmitting}
+            disabled={cart.length === 0 || isSubmitting || !isCashPaymentValid}
             onClick={handleCheckout}
             className="w-full h-11 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-bold text-sm shadow-md transition-all flex items-center justify-center gap-2"
           >
@@ -535,15 +635,34 @@ export default function PosPage() {
                 Stok otomatis terpotong menggunakan alokasi FEFO.
               </p>
             </div>
-            <button
-              onClick={() => setCheckoutSuccess(null)}
-              className="w-full h-9 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all"
-            >
-              Selesai / Transaksi Baru
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => setIsReceiptOpen(true)}
+                className="w-full h-9 rounded-lg border border-emerald-600 text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950 text-xs font-bold transition-colors"
+              >
+                Cetak Struk Termal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsReceiptOpen(false);
+                  setCheckoutSuccess(null);
+                  setReceiptTransaction(null);
+                }}
+                className="w-full h-9 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
+              >
+                Selesai / Transaksi Baru
+              </button>
+            </div>
           </div>
         </div>
       )}
+      <ReceiptModal
+        isOpen={isReceiptOpen}
+        onClose={() => setIsReceiptOpen(false)}
+        transaction={receiptTransaction}
+      />
     </div>
   );
 }
