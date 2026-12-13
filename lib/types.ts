@@ -25,6 +25,7 @@ export interface Product {
   units: ProductUnit[];
   batches: ProductBatch[];
   total_stock_base: number;
+  is_active?: boolean;
 }
 
 export interface CartIngredient {
@@ -168,4 +169,11 @@ export interface AdjustStockPayload {
   adjustment_type: "ADJUSTMENT_IN" | "ADJUSTMENT_OUT";
   quantity: number;
   notes: string;
+}
+
+export interface UpdateProductPayload {
+  name: string;
+  category: string;
+  min_stock_alert: number;
+  unit_prices: Array<{ unit_id: number; price: number }>;
 }

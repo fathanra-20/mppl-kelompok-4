@@ -1,6 +1,14 @@
 -- ============================================================================
 -- Migration v2: Authentication, RBAC Staff, Cashier Tracking & FEFO Expiry Guard
 -- Additive migration only (DO NOT DROP existing tables)
+--
+-- Jalankan SETELAH supabase/schema.sql. Aman dijalankan ulang (idempotent):
+-- memakai IF NOT EXISTS, ON CONFLICT DO NOTHING, dan CREATE OR REPLACE.
+--
+-- CATATAN KEAMANAN (khusus lingkungan demo/tugas):
+--   * password akun contoh disimpan sebagai teks biasa di kolom password_hash;
+--   * policy RLS di bawah membuka semua tabel untuk role anon.
+--   Jangan dipakai untuk data apotek sungguhan sebelum diganti Supabase Auth.
 -- ============================================================================
 
 -- 1. APP USERS TABLE (RBAC: ADMIN, APOTEKER, KASIR)

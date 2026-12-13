@@ -1,6 +1,14 @@
 -- ============================================================================
 -- Supabase PostgreSQL Schema & RPC for SIMA Pharmacy Management System
 -- Includes Tables, Constraints, FEFO Partial Indexes, Checkout RPC & Seed Data
+--
+-- URUTAN MENJALANKAN (Supabase > SQL Editor):
+--   1. supabase/schema.sql                  <- file ini (tabel inti + data contoh)
+--   2. supabase/migration_v2_auth_admin.sql (akun staf, kolom kasir, RPC v2, RLS)
+--
+-- PERINGATAN: file ini diawali DROP TABLE. Menjalankannya ulang akan MENGHAPUS
+-- seluruh data produk, batch, transaksi, dan mutasi stok. Untuk database yang
+-- sudah berisi data, cukup jalankan file migrasi saja.
 -- ============================================================================
 
 -- Drop previous tables if existing
@@ -339,24 +347,28 @@ INSERT INTO product_units (product_id, unit_name, conversion_factor, price, is_b
 (6, 'STRIP', 10, 11000.00, false),
 (6, 'BOX', 100, 105000.00, false);
 
--- Batches highlighting FEFO visualization:
--- Notice: Batch PCT-202610 expires in ~10 days (CRITICAL / RED)
--- Notice: Batch AMX-202611 expires in ~45 days (WARNING / AMBER)
--- Others expire in 2027 (SAFE / GREEN)
+-- Batches highlighting FEFO visualization.
+-- Tanggal kedaluwarsa dihitung relatif dari hari dijalankannya script, supaya
+-- data contoh tidak pernah "basi" (sebelumnya tanggal statis 2026 sudah lewat
+-- sehingga stok contoh tidak bisa dijual). Nomor batch sengaja dipertahankan
+-- sama dengan yang dikutip di laporan proyek (mis. B-PCT-202610-01).
+--   * ~10-20 hari  -> CRITICAL (merah)
+--   * ~45 hari     -> WARNING  (kuning)
+--   * > 90 hari    -> SAFE     (hijau)
 INSERT INTO product_batches (product_id, batch_number, expiry_date, stock_base_unit) VALUES
-(1, 'B-PCT-202610-01', '2026-10-05', 45),   -- Expiring in ~10 days (FEFO Priority 1)
-(1, 'B-PCT-202701-02', '2027-01-20', 180),  -- Expiring in 2027 (FEFO Priority 2)
+(1, 'B-PCT-202610-01', CURRENT_DATE + 10,  45),   -- CRITICAL (FEFO prioritas 1)
+(1, 'B-PCT-202701-02', CURRENT_DATE + 210, 180),  -- SAFE (FEFO prioritas 2)
 
-(2, 'B-AMX-202611-01', '2026-11-10', 30),   -- Expiring in ~45 days (FEFO Priority 1)
-(2, 'B-AMX-202703-02', '2027-03-15', 250),  -- Expiring in 2027
+(2, 'B-AMX-202611-01', CURRENT_DATE + 45,  30),   -- WARNING (FEFO prioritas 1)
+(2, 'B-AMX-202703-02', CURRENT_DATE + 270, 250),  -- SAFE
 
-(3, 'B-AMB-202612-01', '2026-12-30', 90),
-(3, 'B-AMB-202705-02', '2027-05-18', 200),
+(3, 'B-AMB-202612-01', CURRENT_DATE + 120, 90),
+(3, 'B-AMB-202705-02', CURRENT_DATE + 330, 200),
 
-(4, 'B-CTM-202706-01', '2027-06-30', 850),
+(4, 'B-CTM-202706-01', CURRENT_DATE + 365, 850),
 
-(5, 'B-CET-202610-15', '2026-10-15', 20),   -- Expiring in ~20 days (CRITICAL)
-(5, 'B-CET-202704-01', '2027-04-10', 120),
+(5, 'B-CET-202610-15', CURRENT_DATE + 20,  20),   -- CRITICAL
+(5, 'B-CET-202704-01', CURRENT_DATE + 300, 120),
 
-(6, 'B-VTC-202708-01', '2027-08-25', 300);
+(6, 'B-VTC-202708-01', CURRENT_DATE + 420, 300);
 

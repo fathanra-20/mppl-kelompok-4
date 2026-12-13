@@ -10,7 +10,21 @@ import type {
   CreateProductPayload,
   AddBatchPayload,
   AdjustStockPayload,
+  UpdateProductPayload,
 } from "./types";
+
+/**
+ * Tanggal kedaluwarsa data contoh dihitung relatif dari hari ini (YYYY-MM-DD)
+ * agar status FEFO (kritis / waspada / aman) selalu relevan saat demo.
+ */
+function daysFromToday(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
 
 // Realistic baseline seed data for Indonesian Pharmacy
 const INITIAL_PRODUCTS: Product[] = [
@@ -27,8 +41,8 @@ const INITIAL_PRODUCTS: Product[] = [
       { id: 3, product_id: 1, unit_name: "BOX", conversion_factor: 100, price: 90000, is_base_unit: false },
     ],
     batches: [
-      { id: 1, product_id: 1, batch_number: "B-PCT-202610-01", expiry_date: "2026-10-05", stock_base_unit: 45 },
-      { id: 2, product_id: 1, batch_number: "B-PCT-202701-02", expiry_date: "2027-01-20", stock_base_unit: 180 },
+      { id: 1, product_id: 1, batch_number: "B-PCT-202610-01", expiry_date: daysFromToday(10), stock_base_unit: 45 },
+      { id: 2, product_id: 1, batch_number: "B-PCT-202701-02", expiry_date: daysFromToday(210), stock_base_unit: 180 },
     ],
     total_stock_base: 225,
   },
@@ -45,8 +59,8 @@ const INITIAL_PRODUCTS: Product[] = [
       { id: 6, product_id: 2, unit_name: "BOX", conversion_factor: 100, price: 130000, is_base_unit: false },
     ],
     batches: [
-      { id: 3, product_id: 2, batch_number: "B-AMX-202611-01", expiry_date: "2026-11-10", stock_base_unit: 30 },
-      { id: 4, product_id: 2, batch_number: "B-AMX-202703-02", expiry_date: "2027-03-15", stock_base_unit: 250 },
+      { id: 3, product_id: 2, batch_number: "B-AMX-202611-01", expiry_date: daysFromToday(45), stock_base_unit: 30 },
+      { id: 4, product_id: 2, batch_number: "B-AMX-202703-02", expiry_date: daysFromToday(270), stock_base_unit: 250 },
     ],
     total_stock_base: 280,
   },
@@ -63,8 +77,8 @@ const INITIAL_PRODUCTS: Product[] = [
       { id: 9, product_id: 3, unit_name: "BOX", conversion_factor: 100, price: 70000, is_base_unit: false },
     ],
     batches: [
-      { id: 5, product_id: 3, batch_number: "B-AMB-202612-01", expiry_date: "2026-12-30", stock_base_unit: 90 },
-      { id: 6, product_id: 3, batch_number: "B-AMB-202705-02", expiry_date: "2027-05-18", stock_base_unit: 200 },
+      { id: 5, product_id: 3, batch_number: "B-AMB-202612-01", expiry_date: daysFromToday(120), stock_base_unit: 90 },
+      { id: 6, product_id: 3, batch_number: "B-AMB-202705-02", expiry_date: daysFromToday(330), stock_base_unit: 200 },
     ],
     total_stock_base: 290,
   },
@@ -80,7 +94,7 @@ const INITIAL_PRODUCTS: Product[] = [
       { id: 11, product_id: 4, unit_name: "BOTOL", conversion_factor: 1000, price: 250000, is_base_unit: false },
     ],
     batches: [
-      { id: 7, product_id: 4, batch_number: "B-CTM-202706-01", expiry_date: "2027-06-30", stock_base_unit: 850 },
+      { id: 7, product_id: 4, batch_number: "B-CTM-202706-01", expiry_date: daysFromToday(365), stock_base_unit: 850 },
     ],
     total_stock_base: 850,
   },
@@ -96,8 +110,8 @@ const INITIAL_PRODUCTS: Product[] = [
       { id: 13, product_id: 5, unit_name: "STRIP", conversion_factor: 10, price: 17000, is_base_unit: false },
     ],
     batches: [
-      { id: 8, product_id: 5, batch_number: "B-CET-202610-15", expiry_date: "2026-10-15", stock_base_unit: 20 },
-      { id: 9, product_id: 5, batch_number: "B-CET-202704-01", expiry_date: "2027-04-10", stock_base_unit: 120 },
+      { id: 8, product_id: 5, batch_number: "B-CET-202610-15", expiry_date: daysFromToday(20), stock_base_unit: 20 },
+      { id: 9, product_id: 5, batch_number: "B-CET-202704-01", expiry_date: daysFromToday(300), stock_base_unit: 120 },
     ],
     total_stock_base: 140,
   },
@@ -114,7 +128,7 @@ const INITIAL_PRODUCTS: Product[] = [
       { id: 16, product_id: 6, unit_name: "BOX", conversion_factor: 100, price: 105000, is_base_unit: false },
     ],
     batches: [
-      { id: 10, product_id: 6, batch_number: "B-VTC-202708-01", expiry_date: "2027-08-25", stock_base_unit: 300 },
+      { id: 10, product_id: 6, batch_number: "B-VTC-202708-01", expiry_date: daysFromToday(420), stock_base_unit: 300 },
     ],
     total_stock_base: 300,
   },
@@ -589,8 +603,8 @@ export async function getProducts(): Promise<Product[]> {
     });
   }
 
-  // Local unified store
-  return getLocalProducts();
+  // Local unified store (produk yang diarsipkan tidak ditampilkan)
+  return getLocalProducts().filter((p) => p.is_active !== false);
 }
 
 /**
@@ -1569,4 +1583,99 @@ export async function adjustBatchStock(payload: AdjustStockPayload): Promise<voi
 
   saveLocalProducts(products);
   saveLocalMutations(mutations);
+}
+
+// ============================================================================
+// V3: EDIT & ARSIP OBAT
+// ============================================================================
+
+/**
+ * Ubah data master obat: nama, kategori, batas minimum stok, dan harga per satuan.
+ * SKU, satuan dasar, dan faktor konversi sengaja tidak bisa diubah karena
+ * dipakai oleh batch, transaksi, dan log mutasi yang sudah tercatat.
+ */
+export async function updateProduct(productId: number, payload: UpdateProductPayload): Promise<void> {
+  const cleanName = payload.name.trim();
+  const cleanCategory = payload.category.trim() || "Obat Bebas";
+  const minStock = Math.max(0, Math.floor(Number(payload.min_stock_alert) || 0));
+
+  if (!cleanName) {
+    throw new Error("Nama obat wajib diisi.");
+  }
+  for (const up of payload.unit_prices) {
+    if (!Number.isFinite(Number(up.price)) || Number(up.price) < 0) {
+      throw new Error("Harga satuan tidak boleh kosong atau negatif.");
+    }
+  }
+
+  if (isSupabaseConfigured && supabase) {
+    const { error: prodErr } = await supabase
+      .from("products")
+      .update({ name: cleanName, category: cleanCategory, min_stock_alert: minStock })
+      .eq("id", productId);
+    if (prodErr) throw new Error(prodErr.message);
+
+    for (const up of payload.unit_prices) {
+      const { error: unitErr } = await supabase
+        .from("product_units")
+        .update({ price: Number(up.price) })
+        .eq("id", up.unit_id)
+        .eq("product_id", productId);
+      if (unitErr) throw new Error(unitErr.message);
+    }
+    return;
+  }
+
+  const products = getLocalProducts();
+  const prod = products.find((p) => p.id === productId);
+  if (!prod) throw new Error("Obat tidak ditemukan.");
+
+  prod.name = cleanName;
+  prod.category = cleanCategory;
+  prod.min_stock_alert = minStock;
+  for (const up of payload.unit_prices) {
+    const unit = prod.units.find((u) => u.id === up.unit_id);
+    if (unit) unit.price = Number(up.price);
+  }
+  saveLocalProducts(products);
+}
+
+/**
+ * Hapus obat dari katalog (soft delete: is_active = false).
+ * Data tidak dihapus permanen agar riwayat transaksi & mutasi stok tetap utuh.
+ * Hanya boleh jika seluruh stok batch sudah 0 (lakukan stock opname keluar dulu).
+ */
+export async function archiveProduct(productId: number): Promise<void> {
+  if (isSupabaseConfigured && supabase) {
+    const { data: batches, error: batchErr } = await supabase
+      .from("product_batches")
+      .select("stock_base_unit")
+      .eq("product_id", productId);
+    if (batchErr) throw new Error(batchErr.message);
+
+    const remaining = (batches || []).reduce((s, b: any) => s + (b.stock_base_unit || 0), 0);
+    if (remaining > 0) {
+      throw new Error(
+        `Obat masih memiliki stok ${remaining} satuan dasar. Kosongkan lewat Stock Opname (-) sebelum dihapus.`
+      );
+    }
+
+    const { error } = await supabase.from("products").update({ is_active: false }).eq("id", productId);
+    if (error) throw new Error(error.message);
+    return;
+  }
+
+  const products = getLocalProducts();
+  const prod = products.find((p) => p.id === productId);
+  if (!prod) throw new Error("Obat tidak ditemukan.");
+
+  const remaining = prod.batches.reduce((s, b) => s + b.stock_base_unit, 0);
+  if (remaining > 0) {
+    throw new Error(
+      `Obat masih memiliki stok ${remaining} ${prod.base_unit}. Kosongkan lewat Stock Opname (-) sebelum dihapus.`
+    );
+  }
+
+  prod.is_active = false;
+  saveLocalProducts(products);
 }

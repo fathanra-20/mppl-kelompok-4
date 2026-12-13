@@ -26,6 +26,9 @@ import {
   RefreshCw,
   Trash2,
   Calendar,
+  BarChart3,
+  Download,
+  Archive,
 } from "lucide-react";
 import {
   getProducts,
@@ -38,6 +41,8 @@ import {
   createUser,
   updateUser,
   toggleUserStatus,
+  updateProduct,
+  archiveProduct,
 } from "@/lib/db";
 import type {
   Product,
@@ -52,7 +57,7 @@ import { formatRupiah, formatStockHierarchy, getExpiryStatus, getSaleableStockBa
 import { useAuth } from "@/components/AuthProvider";
 import { ReceiptModal } from "@/components/ReceiptModal";
 
-type AdminTab = "overview" | "products" | "transactions" | "mutations" | "staff";
+type AdminTab = "overview" | "products" | "reports" | "transactions" | "mutations" | "staff";
 
 const CATEGORIES = [
   "Analgesik & Antipiretik",
@@ -64,6 +69,43 @@ const CATEGORIES = [
   "Obat Bebas",
   "Lainnya",
 ];
+
+/** Tanggal lokal (zona waktu browser) dalam format YYYY-MM-DD */
+function toLocalDateKey(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function formatDateID(dateKey: string): string {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString("id-ID", {
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+function csvCell(value: string | number): string {
+  const text = String(value ?? "");
+  return /[";\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function downloadCsv(filename: string, rows: Array<Array<string | number>>): void {
+  // Pemisah ";" agar langsung terbaca rapi di Excel berlokal Indonesia
+  const content = "\uFEFF" + rows.map((r) => r.map(csvCell).join(";")).join("\r\n");
+  const blob = new Blob([content], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 function formatDateTimeID(iso: string): string {
   return new Date(iso).toLocaleString("id-ID", {
@@ -144,6 +186,21 @@ export default function AdminDashboardPage() {
   const [isOpnameOpen, setIsOpnameOpen] = useState(false);
   const [isAddStaffOpen, setIsAddStaffOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<AppUser | null>(null);
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [archivingProduct, setArchivingProduct] = useState<Product | null>(null);
+
+  // Form: Edit Product
+  const [editName, setEditName] = useState("");
+  const [editCategory, setEditCategory] = useState(CATEGORIES[0]);
+  const [editMinStock, setEditMinStock] = useState(0);
+  const [editPrices, setEditPrices] = useState<Record<number, number>>({});
+
+  // Laporan Penjualan (default: awal bulan ini s.d. hari ini)
+  const [reportFrom, setReportFrom] = useState(() => {
+    const now = new Date();
+    return toLocalDateKey(new Date(now.getFullYear(), now.getMonth(), 1));
+  });
+  const [reportTo, setReportTo] = useState(() => toLocalDateKey(new Date()));
 
   // Form: New Product
   const [newSku, setNewSku] = useState("");
@@ -308,6 +365,140 @@ export default function AdminDashboardPage() {
   }, [products, staffList, transactions]);
 
   // ============================================================================
+  // LAPORAN PENJUALAN PER PERIODE
+  // ============================================================================
+  const salesReport = useMemo(() => {
+    const from = reportFrom <= reportTo ? reportFrom : reportTo;
+    const to = reportFrom <= reportTo ? reportTo : reportFrom;
+
+    const inRange = transactions
+      .filter((tx) => tx.status.toUpperCase() === "COMPLETED")
+      .filter((tx) => {
+        const key = toLocalDateKey(new Date(tx.created_at));
+        return key >= from && key <= to;
+      })
+      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+
+    const revenue = inRange.reduce((s, tx) => s + tx.total_amount, 0);
+    const count = inRange.length;
+
+    const dailyMap = new Map<string, { count: number; revenue: number }>();
+    const productMap = new Map<
+      string,
+      { name: string; type: "STANDARD" | "RACIKAN"; revenue: number; qtyByUnit: Record<string, number> }
+    >();
+    let racikanCount = 0;
+
+    for (const tx of inRange) {
+      const key = toLocalDateKey(new Date(tx.created_at));
+      const day = dailyMap.get(key) || { count: 0, revenue: 0 };
+      day.count += 1;
+      day.revenue += tx.total_amount;
+      dailyMap.set(key, day);
+
+      for (const item of tx.items || []) {
+        if (item.item_type === "RACIKAN") racikanCount += item.quantity;
+        const pKey = item.item_type === "RACIKAN" ? `RACIKAN::${item.item_name}` : `STD::${item.product_id ?? item.item_name}`;
+        const entry = productMap.get(pKey) || {
+          name: item.item_name,
+          type: item.item_type,
+          revenue: 0,
+          qtyByUnit: {},
+        };
+        entry.revenue += item.subtotal;
+        entry.qtyByUnit[item.unit_name] = (entry.qtyByUnit[item.unit_name] || 0) + item.quantity;
+        productMap.set(pKey, entry);
+      }
+    }
+
+    const daily = Array.from(dailyMap.entries())
+      .map(([date, v]) => ({ date, ...v }))
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const maxDailyRevenue = daily.reduce((m, d) => Math.max(m, d.revenue), 0);
+
+    const topProducts = Array.from(productMap.values())
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 10);
+
+    const payments = (["TUNAI", "QRIS", "TRANSFER"] as const).map((method) => {
+      const matching = inRange.filter((tx) => tx.payment_method === method);
+      const amount = matching.reduce((s, tx) => s + tx.total_amount, 0);
+      return {
+        method,
+        count: matching.length,
+        amount,
+        pct: revenue > 0 ? Math.round((amount / revenue) * 100) : 0,
+      };
+    });
+
+    return {
+      from,
+      to,
+      transactions: inRange,
+      revenue,
+      count,
+      average: count > 0 ? Math.round(revenue / count) : 0,
+      racikanCount,
+      daily,
+      maxDailyRevenue,
+      topProducts,
+      payments,
+    };
+  }, [transactions, reportFrom, reportTo]);
+
+  const setReportPreset = (preset: "today" | "7d" | "month" | "lastMonth") => {
+    const now = new Date();
+    if (preset === "today") {
+      setReportFrom(toLocalDateKey(now));
+      setReportTo(toLocalDateKey(now));
+    } else if (preset === "7d") {
+      setReportFrom(toLocalDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6)));
+      setReportTo(toLocalDateKey(now));
+    } else if (preset === "month") {
+      setReportFrom(toLocalDateKey(new Date(now.getFullYear(), now.getMonth(), 1)));
+      setReportTo(toLocalDateKey(now));
+    } else {
+      setReportFrom(toLocalDateKey(new Date(now.getFullYear(), now.getMonth() - 1, 1)));
+      setReportTo(toLocalDateKey(new Date(now.getFullYear(), now.getMonth(), 0)));
+    }
+  };
+
+  const handleExportReportCsv = () => {
+    const r = salesReport;
+    const rows: Array<Array<string | number>> = [
+      ["Laporan Penjualan SIMA Apotek"],
+      ["Periode", `${r.from} s.d. ${r.to}`],
+      ["Total Omzet", r.revenue],
+      ["Jumlah Transaksi", r.count],
+      ["Rata-rata per Transaksi", r.average],
+      [],
+      ["Tanggal", "Jam", "No. Invoice", "Pelanggan", "Kasir", "Metode Bayar", "Jenis Item", "Nama Item", "Qty", "Satuan", "Harga Satuan", "Subtotal", "Total Transaksi"],
+    ];
+    for (const tx of r.transactions) {
+      const d = new Date(tx.created_at);
+      const items = tx.items && tx.items.length > 0 ? tx.items : [null];
+      items.forEach((item, idx) => {
+        rows.push([
+          toLocalDateKey(d),
+          d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }),
+          tx.invoice_number,
+          tx.customer_name,
+          tx.cashier_name || "-",
+          tx.payment_method,
+          item?.item_type || "-",
+          item?.item_name || "-",
+          item?.quantity ?? "",
+          item?.unit_name || "",
+          item?.unit_price ?? "",
+          item?.subtotal ?? "",
+          idx === 0 ? tx.total_amount : "",
+        ]);
+      });
+    }
+    downloadCsv(`laporan-penjualan_${r.from}_${r.to}.csv`, rows);
+  };
+
+  // ============================================================================
   // FILTERED TABLES
   // ============================================================================
   const filteredProducts = useMemo(() => {
@@ -395,6 +586,14 @@ export default function AdminDashboardPage() {
     setOpnameQty(1);
     setOpnameNotes("Stock Opname / Audit fisik");
     setIsOpnameOpen(true);
+  };
+
+  const openEditProductModal = (product: Product) => {
+    setEditingProduct(product);
+    setEditName(product.name);
+    setEditCategory(product.category);
+    setEditMinStock(product.min_stock_alert);
+    setEditPrices(Object.fromEntries(product.units.map((u) => [u.id, u.price])));
   };
 
   const openAddStaffModal = () => {
@@ -486,6 +685,46 @@ export default function AdminDashboardPage() {
       showToast("success", "Penyesuaian stok (Stock Opname) berhasil dicatat ke audit mutasi.");
     } catch (err: unknown) {
       showToast("error", err instanceof Error ? err.message : "Gagal melakukan stock opname.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleUpdateProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProduct) return;
+    setSubmitting(true);
+    try {
+      await updateProduct(editingProduct.id, {
+        name: editName,
+        category: editCategory,
+        min_stock_alert: editMinStock,
+        unit_prices: editingProduct.units.map((u) => ({
+          unit_id: u.id,
+          price: editPrices[u.id] ?? u.price,
+        })),
+      });
+      setEditingProduct(null);
+      await loadAllData();
+      showToast("success", `Data obat "${editName.trim()}" berhasil diperbarui.`);
+    } catch (err: unknown) {
+      showToast("error", err instanceof Error ? err.message : "Gagal memperbarui data obat.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleArchiveProduct = async () => {
+    if (!archivingProduct) return;
+    setSubmitting(true);
+    try {
+      await archiveProduct(archivingProduct.id);
+      const name = archivingProduct.name;
+      setArchivingProduct(null);
+      await loadAllData();
+      showToast("success", `Obat "${name}" dihapus dari katalog. Riwayat transaksinya tetap tersimpan.`);
+    } catch (err: unknown) {
+      showToast("error", err instanceof Error ? err.message : "Gagal menghapus obat.");
     } finally {
       setSubmitting(false);
     }
@@ -617,11 +856,12 @@ export default function AdminDashboardPage() {
         </div>
       </div>
 
-      {/* 5 Navigation Tabs */}
+      {/* Navigation Tabs */}
       <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 rounded-xl border border-border bg-card shadow-sm">
         {[
           { id: "overview", label: "Ringkasan KPI", icon: LayoutDashboard },
           { id: "products", label: "Kelola Obat & Restok", icon: Pill },
+          { id: "reports", label: "Laporan Penjualan", icon: BarChart3 },
           { id: "transactions", label: "Riwayat Transaksi", icon: Receipt },
           { id: "mutations", label: "Log Mutasi Stok", icon: History },
           { id: "staff", label: "Manajemen Staf", icon: Users },
@@ -1105,6 +1345,22 @@ export default function AdminDashboardPage() {
                                     <SlidersHorizontal className="h-3.5 w-3.5 text-amber-600" />
                                     Opname
                                   </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditProductModal(p)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-border bg-background hover:bg-muted text-foreground text-[11px] font-semibold"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5 text-sky-600" />
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setArchivingProduct(p)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-rose-500/30 bg-rose-500/5 hover:bg-rose-500/10 text-rose-600 text-[11px] font-semibold"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    Hapus
+                                  </button>
                                 </div>
                               </td>
                             </tr>
@@ -1115,6 +1371,189 @@ export default function AdminDashboardPage() {
                   </table>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* =================================================================
+              TAB: LAPORAN PENJUALAN
+              ================================================================= */}
+          {activeTab === "reports" && (
+            <div className="space-y-4">
+              {/* Filter periode */}
+              <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 p-3.5 rounded-xl border border-border bg-card shadow-sm">
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="space-y-1">
+                    <label htmlFor="report-from" className="text-[11px] font-semibold text-muted-foreground">
+                      Dari tanggal
+                    </label>
+                    <input
+                      id="report-from"
+                      type="date"
+                      value={reportFrom}
+                      onChange={(e) => setReportFrom(e.target.value)}
+                      className="h-9 px-2.5 rounded-lg border border-input bg-background text-xs font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="report-to" className="text-[11px] font-semibold text-muted-foreground">
+                      Sampai tanggal
+                    </label>
+                    <input
+                      id="report-to"
+                      type="date"
+                      value={reportTo}
+                      onChange={(e) => setReportTo(e.target.value)}
+                      className="h-9 px-2.5 rounded-lg border border-input bg-background text-xs font-mono"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { id: "today", label: "Hari ini" },
+                      { id: "7d", label: "7 hari" },
+                      { id: "month", label: "Bulan ini" },
+                      { id: "lastMonth", label: "Bulan lalu" },
+                    ].map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setReportPreset(preset.id as "today" | "7d" | "month" | "lastMonth")}
+                        className="h-9 px-3 rounded-lg border border-border bg-background hover:bg-muted text-xs font-semibold text-foreground"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportReportCsv}
+                  disabled={salesReport.count === 0}
+                  className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold shadow-sm"
+                >
+                  <Download className="h-4 w-4" />
+                  Ekspor CSV (Excel)
+                </button>
+              </div>
+
+              {/* Ringkasan angka */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                {[
+                  { label: "Total omzet", value: formatRupiah(salesReport.revenue) },
+                  { label: "Jumlah transaksi", value: salesReport.count.toLocaleString("id-ID") },
+                  { label: "Rata-rata per transaksi", value: formatRupiah(salesReport.average) },
+                  { label: "Racikan terjual", value: `${salesReport.racikanCount.toLocaleString("id-ID")} item` },
+                ].map((card) => (
+                  <div key={card.label} className="rounded-xl border border-border bg-card p-4 shadow-sm">
+                    <div className="text-[11px] font-semibold text-muted-foreground">{card.label}</div>
+                    <div className="mt-1 text-lg font-bold font-mono text-foreground">{card.value}</div>
+                  </div>
+                ))}
+              </div>
+
+              {salesReport.count === 0 ? (
+                <div className="rounded-xl border border-border bg-card p-10 text-center text-xs text-muted-foreground">
+                  Belum ada transaksi pada periode {formatDateID(salesReport.from)} &ndash; {formatDateID(salesReport.to)}.
+                  Coba pilih rentang tanggal lain.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 xl:grid-cols-5 gap-4">
+                  {/* Penjualan harian */}
+                  <div className="xl:col-span-3 rounded-xl border border-border bg-card shadow-sm overflow-hidden">
+                    <div className="px-4 py-3 border-b border-border">
+                      <h3 className="text-sm font-bold text-foreground">Penjualan harian</h3>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-muted/50 border-b border-border text-muted-foreground uppercase text-[10px] font-bold tracking-wider">
+                          <tr>
+                            <th className="px-4 py-2.5">Tanggal</th>
+                            <th className="px-4 py-2.5 text-right">Transaksi</th>
+                            <th className="px-4 py-2.5 text-right">Omzet</th>
+                            <th className="px-4 py-2.5 w-[35%]"><span className="sr-only">Proporsi</span></th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border">
+                          {salesReport.daily.map((d) => (
+                            <tr key={d.date}>
+                              <td className="px-4 py-2.5 text-foreground">{formatDateID(d.date)}</td>
+                              <td className="px-4 py-2.5 text-right font-mono">{d.count}</td>
+                              <td className="px-4 py-2.5 text-right font-mono font-semibold text-foreground">
+                                {formatRupiah(d.revenue)}
+                              </td>
+                              <td className="px-4 py-2.5">
+                                <div className="h-2 rounded-full bg-muted overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-emerald-600"
+                                    style={{
+                                      width: `${salesReport.maxDailyRevenue > 0 ? Math.max(2, (d.revenue / salesReport.maxDailyRevenue) * 100) : 0}%`,
+                                    }}
+                                  />
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div className="xl:col-span-2 space-y-4">
+                    {/* Metode pembayaran */}
+                    <div className="rounded-xl border border-border bg-card shadow-sm p-4 space-y-3">
+                      <h3 className="text-sm font-bold text-foreground">Metode pembayaran</h3>
+                      {salesReport.payments.map((pm) => (
+                        <div key={pm.method} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-semibold text-foreground">
+                              {pm.method} <span className="text-muted-foreground font-normal">({pm.count} trx)</span>
+                            </span>
+                            <span className="font-mono text-foreground">
+                              {formatRupiah(pm.amount)} &middot; {pm.pct}%
+                            </span>
+                          </div>
+                          <div className="h-2 rounded-full bg-muted overflow-hidden">
+                            <div className="h-full rounded-full bg-emerald-600" style={{ width: `${pm.pct}%` }} />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Obat terlaris */}
+                    <div className="rounded-xl border border-border bg-card shadow-sm overflow-hidden">
+                      <div className="px-4 py-3 border-b border-border">
+                        <h3 className="text-sm font-bold text-foreground">10 item terlaris (berdasarkan omzet)</h3>
+                      </div>
+                      <ol className="divide-y divide-border">
+                        {salesReport.topProducts.map((tp, idx) => (
+                          <li key={`${tp.type}-${tp.name}`} className="flex items-start justify-between gap-3 px-4 py-2.5 text-xs">
+                            <div className="flex items-start gap-2 min-w-0">
+                              <span className="w-5 shrink-0 font-mono text-muted-foreground">{idx + 1}.</span>
+                              <div className="min-w-0">
+                                <div className="font-semibold text-foreground truncate">
+                                  {tp.name}
+                                  {tp.type === "RACIKAN" && (
+                                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[10px] font-semibold">
+                                      Racikan
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-muted-foreground">
+                                  {Object.entries(tp.qtyByUnit)
+                                    .map(([unit, qty]) => `${qty} ${unit}`)
+                                    .join(", ")}
+                                </div>
+                              </div>
+                            </div>
+                            <span className="font-mono font-semibold text-foreground whitespace-nowrap">
+                              {formatRupiah(tp.revenue)}
+                            </span>
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1720,6 +2159,165 @@ export default function AdminDashboardPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL: EDIT OBAT
+          ===================================================================== */}
+      {editingProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-border bg-card shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border bg-muted/30">
+              <div>
+                <h3 className="text-sm font-bold text-foreground">Edit Data Obat</h3>
+                <p className="text-[11px] text-muted-foreground">
+                  SKU <span className="font-mono">{editingProduct.sku}</span> &middot; satuan dasar{" "}
+                  {editingProduct.base_unit}. SKU, satuan, dan konversi tidak dapat diubah.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Tutup"
+                onClick={() => setEditingProduct(null)}
+                className="p-1 rounded-lg text-muted-foreground hover:bg-muted"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateProduct} className="p-5 space-y-3.5">
+              <div className="space-y-1">
+                <label htmlFor="edit-name" className="text-xs font-semibold text-foreground">Nama obat</label>
+                <input
+                  id="edit-name"
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label htmlFor="edit-category" className="text-xs font-semibold text-foreground">Kategori</label>
+                  <select
+                    id="edit-category"
+                    value={editCategory}
+                    onChange={(e) => setEditCategory(e.target.value)}
+                    className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
+                  >
+                    {(CATEGORIES.includes(editCategory) ? CATEGORIES : [editCategory, ...CATEGORIES]).map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="edit-min" className="text-xs font-semibold text-foreground">
+                    Stok minimum ({editingProduct.base_unit})
+                  </label>
+                  <input
+                    id="edit-min"
+                    type="number"
+                    min="0"
+                    value={editMinStock}
+                    onChange={(e) => setEditMinStock(Math.max(0, parseInt(e.target.value) || 0))}
+                    className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-border">
+                <div className="text-xs font-bold text-foreground">Harga jual per satuan</div>
+                {editingProduct.units.map((u) => (
+                  <div key={u.id} className="flex items-center gap-3">
+                    <label htmlFor={`edit-price-${u.id}`} className="w-32 text-xs text-muted-foreground">
+                      {u.unit_name} <span className="font-mono">(&times;{u.conversion_factor})</span>
+                    </label>
+                    <div className="relative flex-1">
+                      <span className="absolute left-2.5 top-2 text-[11px] text-muted-foreground">Rp</span>
+                      <input
+                        id={`edit-price-${u.id}`}
+                        type="number"
+                        min="0"
+                        required
+                        value={editPrices[u.id] ?? 0}
+                        onChange={(e) =>
+                          setEditPrices((prev) => ({ ...prev, [u.id]: Math.max(0, Number(e.target.value) || 0) }))
+                        }
+                        className="w-full h-8 pl-8 pr-2.5 rounded border border-input bg-background text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setEditingProduct(null)}
+                  className="h-9 px-4 rounded-lg border border-input text-xs font-semibold text-muted-foreground hover:bg-muted"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="h-9 px-5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold"
+                >
+                  {submitting ? "Menyimpan..." : "Simpan Perubahan"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL: KONFIRMASI HAPUS OBAT (ARSIP)
+          ===================================================================== */}
+      {archivingProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4">
+          <div role="alertdialog" aria-labelledby="archive-title" className="w-full max-w-sm rounded-2xl border border-border bg-card shadow-2xl p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="h-10 w-10 shrink-0 rounded-full bg-rose-500/10 text-rose-600 flex items-center justify-center">
+                <Archive className="h-5 w-5" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 id="archive-title" className="text-sm font-bold text-foreground">
+                  Hapus {archivingProduct.name} dari katalog?
+                </h3>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Obat tidak akan muncul lagi di Kasir dan Inventaris. Riwayat transaksi dan log mutasi stoknya tetap tersimpan.
+                </p>
+                {archivingProduct.total_stock_base > 0 && (
+                  <p className="text-xs font-semibold text-rose-600 leading-relaxed">
+                    Masih ada stok {archivingProduct.total_stock_base.toLocaleString("id-ID")} {archivingProduct.base_unit}.
+                    Kosongkan dulu lewat Stock Opname (&minus;).
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setArchivingProduct(null)}
+                className="h-9 px-4 rounded-lg border border-input text-xs font-semibold text-muted-foreground hover:bg-muted"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleArchiveProduct}
+                disabled={submitting || archivingProduct.total_stock_base > 0}
+                className="h-9 px-5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-xs font-bold"
+              >
+                {submitting ? "Menghapus..." : "Hapus Obat"}
+              </button>
+            </div>
           </div>
         </div>
       )}
