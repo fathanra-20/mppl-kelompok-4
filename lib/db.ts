@@ -11,6 +11,8 @@ import type {
   AddBatchPayload,
   AdjustStockPayload,
   UpdateProductPayload,
+  Supplier,
+  SupplierInput,
 } from "./types";
 
 /**
@@ -164,6 +166,45 @@ const INITIAL_USERS: AppUser[] = [
     shift: "Shift Siang",
     is_active: true,
     created_at: "2026-10-01T08:10:00.000Z",
+  },
+];
+
+const INITIAL_SUPPLIERS: Supplier[] = [
+  {
+    id: 1,
+    code: "SUP-001",
+    name: "PT Sehat Sentosa Farma",
+    contact_person: "Andi Pratama",
+    phone: "022-7201234",
+    email: "order@sehatsentosa.co.id",
+    address: "Jl. Soekarno-Hatta No. 120, Bandung",
+    notes: "PBF obat bebas & antibiotik, pengiriman Senin & Kamis",
+    is_active: true,
+    created_at: "2026-10-01T08:00:00.000Z",
+  },
+  {
+    id: 2,
+    code: "SUP-002",
+    name: "CV Medika Nusantara",
+    contact_person: "Siti Rahmawati",
+    phone: "0812-2345-6789",
+    email: "sales@medikanusantara.id",
+    address: "Jl. Cibaduyut Raya No. 45, Bandung",
+    notes: "Distributor vitamin & suplemen",
+    is_active: true,
+    created_at: "2026-10-01T08:00:00.000Z",
+  },
+  {
+    id: 3,
+    code: "SUP-003",
+    name: "PT Prima Husada Distribusi",
+    contact_person: "Rudi Hartono",
+    phone: "022-6034567",
+    email: null,
+    address: "Jl. Kopo No. 300, Bandung",
+    notes: null,
+    is_active: true,
+    created_at: "2026-10-01T08:00:00.000Z",
   },
 ];
 
@@ -410,6 +451,7 @@ const STORAGE_KEYS = {
   TRANSACTIONS: "sima_store_transactions",
   MUTATIONS: "sima_store_mutations",
   AUTH_USER: "sima_auth_user",
+  SUPPLIERS: "sima_store_suppliers",
 } as const;
 
 let localProducts: Product[] = JSON.parse(JSON.stringify(INITIAL_PRODUCTS));
@@ -1389,6 +1431,7 @@ export async function addProductBatch(payload: AddBatchPayload): Promise<void> {
           .update({
             stock_base_unit: stockAfter,
             expiry_date: payload.expiry_date,
+            ...(payload.supplier_id ? { supplier_id: payload.supplier_id } : {}),
           })
           .eq("id", existingBatch.id);
 
@@ -1402,6 +1445,7 @@ export async function addProductBatch(payload: AddBatchPayload): Promise<void> {
             batch_number: cleanBatchNumber,
             expiry_date: payload.expiry_date,
             stock_base_unit: qty,
+            ...(payload.supplier_id ? { supplier_id: payload.supplier_id } : {}),
           })
           .select("id")
           .single();
@@ -1448,6 +1492,7 @@ export async function addProductBatch(payload: AddBatchPayload): Promise<void> {
     stockAfter = stockBefore + qty;
     existing.stock_base_unit = stockAfter;
     existing.expiry_date = payload.expiry_date;
+    if (payload.supplier_id) existing.supplier_id = payload.supplier_id;
   } else {
     batchId =
       products.reduce((max, p) => {
@@ -1460,6 +1505,7 @@ export async function addProductBatch(payload: AddBatchPayload): Promise<void> {
       batch_number: cleanBatchNumber,
       expiry_date: payload.expiry_date,
       stock_base_unit: qty,
+      supplier_id: payload.supplier_id ?? null,
     });
   }
 
@@ -1678,4 +1724,160 @@ export async function archiveProduct(productId: number): Promise<void> {
 
   prod.is_active = false;
   saveLocalProducts(products);
+}
+
+// ============================================================================
+// V3: DATA MASTER SUPPLIER (CRUD)
+// ============================================================================
+
+const SUPPLIER_COLUMNS =
+  "id, code, name, contact_person, phone, email, address, notes, is_active, created_at";
+
+function supplierTableMissingError(): Error {
+  return new Error(
+    "Tabel supplier belum ada di database. Jalankan supabase/migration_v3_supplier.sql di Supabase SQL Editor."
+  );
+}
+
+function getLocalSuppliers(): Supplier[] {
+  return readLocalStore<Supplier[]>(STORAGE_KEYS.SUPPLIERS, INITIAL_SUPPLIERS, INITIAL_SUPPLIERS);
+}
+
+function saveLocalSuppliers(list: Supplier[]): void {
+  writeLocalStore(STORAGE_KEYS.SUPPLIERS, list);
+}
+
+function normalizeSupplierInput(input: SupplierInput) {
+  const code = input.code.trim().toUpperCase();
+  const name = input.name.trim();
+  const email = (input.email || "").trim().toLowerCase();
+
+  if (!code || !name) {
+    throw new Error("Kode dan nama supplier wajib diisi.");
+  }
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error("Format email supplier tidak valid.");
+  }
+
+  const orNull = (v?: string) => (v && v.trim() ? v.trim() : null);
+  return {
+    code,
+    name,
+    contact_person: orNull(input.contact_person),
+    phone: orNull(input.phone),
+    email: email || null,
+    address: orNull(input.address),
+    notes: orNull(input.notes),
+  };
+}
+
+/** Daftar semua supplier (aktif & nonaktif), urut nama. */
+export async function getSuppliers(): Promise<Supplier[]> {
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase
+      .from("suppliers")
+      .select(SUPPLIER_COLUMNS)
+      .order("name", { ascending: true });
+    if (error) {
+      if (isMissingTableOrColumnError(error)) throw supplierTableMissingError();
+      throw new Error(error.message);
+    }
+    return (data || []) as Supplier[];
+  }
+
+  return getLocalSuppliers().sort((a, b) => a.name.localeCompare(b.name, "id"));
+}
+
+export async function createSupplier(input: SupplierInput): Promise<Supplier> {
+  const clean = normalizeSupplierInput(input);
+
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase
+      .from("suppliers")
+      .insert({ ...clean, is_active: true })
+      .select(SUPPLIER_COLUMNS)
+      .single();
+    if (error) {
+      if (error.code === "23505") throw new Error(`Kode supplier ${clean.code} sudah digunakan.`);
+      if (isMissingTableOrColumnError(error)) throw supplierTableMissingError();
+      throw new Error(error.message);
+    }
+    return data as Supplier;
+  }
+
+  const list = getLocalSuppliers();
+  if (list.some((s) => s.code.toUpperCase() === clean.code)) {
+    throw new Error(`Kode supplier ${clean.code} sudah digunakan.`);
+  }
+  const created: Supplier = {
+    id: nextNumericId(list),
+    ...clean,
+    is_active: true,
+    created_at: new Date().toISOString(),
+  };
+  saveLocalSuppliers([...list, created]);
+  return created;
+}
+
+export async function updateSupplier(id: number, input: SupplierInput): Promise<void> {
+  const clean = normalizeSupplierInput(input);
+
+  if (isSupabaseConfigured && supabase) {
+    const { error } = await supabase.from("suppliers").update(clean).eq("id", id);
+    if (error) {
+      if (error.code === "23505") throw new Error(`Kode supplier ${clean.code} sudah digunakan.`);
+      if (isMissingTableOrColumnError(error)) throw supplierTableMissingError();
+      throw new Error(error.message);
+    }
+    return;
+  }
+
+  const list = getLocalSuppliers();
+  if (list.some((s) => s.id !== id && s.code.toUpperCase() === clean.code)) {
+    throw new Error(`Kode supplier ${clean.code} sudah digunakan.`);
+  }
+  const target = list.find((s) => s.id === id);
+  if (!target) throw new Error("Supplier tidak ditemukan.");
+  Object.assign(target, clean);
+  saveLocalSuppliers(list);
+}
+
+export async function toggleSupplierStatus(id: number, is_active: boolean): Promise<void> {
+  if (isSupabaseConfigured && supabase) {
+    const { error } = await supabase.from("suppliers").update({ is_active }).eq("id", id);
+    if (error) {
+      if (isMissingTableOrColumnError(error)) throw supplierTableMissingError();
+      throw new Error(error.message);
+    }
+    return;
+  }
+
+  const list = getLocalSuppliers();
+  const target = list.find((s) => s.id === id);
+  if (!target) throw new Error("Supplier tidak ditemukan.");
+  target.is_active = is_active;
+  saveLocalSuppliers(list);
+}
+
+/**
+ * Hapus permanen supplier. Ditolak jika supplier sudah pernah memasok batch obat,
+ * supaya riwayat penerimaan barang tidak hilang; untuk kasus itu nonaktifkan saja.
+ */
+export async function deleteSupplier(id: number): Promise<void> {
+  const inUseMessage =
+    "Supplier ini sudah tercatat pada batch obat, jadi tidak bisa dihapus. Nonaktifkan saja agar riwayatnya tetap utuh.";
+
+  if (isSupabaseConfigured && supabase) {
+    const { error } = await supabase.from("suppliers").delete().eq("id", id);
+    if (error) {
+      if (error.code === "23503") throw new Error(inUseMessage);
+      if (isMissingTableOrColumnError(error)) throw supplierTableMissingError();
+      throw new Error(error.message);
+    }
+    return;
+  }
+
+  const inUse = getLocalProducts().some((p) => p.batches.some((b) => b.supplier_id === id));
+  if (inUse) throw new Error(inUseMessage);
+  saveLocalSuppliers(getLocalSuppliers().filter((s) => s.id !== id));
 }

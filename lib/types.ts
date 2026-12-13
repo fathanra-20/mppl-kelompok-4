@@ -13,6 +13,7 @@ export interface ProductBatch {
   batch_number: string;
   expiry_date: string;
   stock_base_unit: number;
+  supplier_id?: number | null;
 }
 
 export interface Product {
@@ -161,6 +162,7 @@ export interface AddBatchPayload {
   expiry_date: string;
   quantity_base_unit: number;
   notes?: string;
+  supplier_id?: number | null;
 }
 
 export interface AdjustStockPayload {
@@ -176,4 +178,27 @@ export interface UpdateProductPayload {
   category: string;
   min_stock_alert: number;
   unit_prices: Array<{ unit_id: number; price: number }>;
+}
+
+export interface Supplier {
+  id: number;
+  code: string;
+  name: string;
+  contact_person?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  address?: string | null;
+  notes?: string | null;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface SupplierInput {
+  code: string;
+  name: string;
+  contact_person?: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  notes?: string;
 }

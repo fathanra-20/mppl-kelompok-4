@@ -29,6 +29,7 @@ import {
   BarChart3,
   Download,
   Archive,
+  Truck,
 } from "lucide-react";
 import {
   getProducts,
@@ -43,6 +44,11 @@ import {
   toggleUserStatus,
   updateProduct,
   archiveProduct,
+  getSuppliers,
+  createSupplier,
+  updateSupplier,
+  toggleSupplierStatus,
+  deleteSupplier,
 } from "@/lib/db";
 import type {
   Product,
@@ -52,12 +58,31 @@ import type {
   AppUser,
   UserRole,
   CreateProductUnitInput,
+  Supplier,
+  SupplierInput,
 } from "@/lib/types";
 import { formatRupiah, formatStockHierarchy, getExpiryStatus, getSaleableStockBase } from "@/lib/utils";
 import { useAuth } from "@/components/AuthProvider";
 import { ReceiptModal } from "@/components/ReceiptModal";
 
-type AdminTab = "overview" | "products" | "reports" | "transactions" | "mutations" | "staff";
+type AdminTab =
+  | "overview"
+  | "products"
+  | "suppliers"
+  | "reports"
+  | "transactions"
+  | "mutations"
+  | "staff";
+
+const EMPTY_SUPPLIER_FORM: SupplierInput = {
+  code: "",
+  name: "",
+  contact_person: "",
+  phone: "",
+  email: "",
+  address: "",
+  notes: "",
+};
 
 const CATEGORIES = [
   "Analgesik & Antipiretik",
@@ -161,6 +186,13 @@ export default function AdminDashboardPage() {
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
   const [mutations, setMutations] = useState<StockMutationRecord[]>([]);
   const [staffList, setStaffList] = useState<AppUser[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [supplierLoadError, setSupplierLoadError] = useState<string | null>(null);
+  const [supplierSearch, setSupplierSearch] = useState("");
+  const [isSupplierFormOpen, setIsSupplierFormOpen] = useState(false);
+  const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
+  const [supplierForm, setSupplierForm] = useState<SupplierInput>(EMPTY_SUPPLIER_FORM);
+  const [deletingSupplier, setDeletingSupplier] = useState<Supplier | null>(null);
 
   const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
@@ -215,6 +247,7 @@ export default function AdminDashboardPage() {
   const [restockExpiry, setRestockExpiry] = useState("2027-09-30");
   const [restockQty, setRestockQty] = useState(100);
   const [restockNotes, setRestockNotes] = useState("");
+  const [restockSupplierId, setRestockSupplierId] = useState<number>(0);
 
   // Form: Stock Opname
   const [opnameProductId, setOpnameProductId] = useState<number>(0);
@@ -252,6 +285,13 @@ export default function AdminDashboardPage() {
       setTransactions(txData);
       setMutations(mutData);
       setStaffList(userData);
+      try {
+        setSuppliers(await getSuppliers());
+        setSupplierLoadError(null);
+      } catch (supErr) {
+        setSuppliers([]);
+        setSupplierLoadError(supErr instanceof Error ? supErr.message : "Gagal memuat data supplier.");
+      }
     } catch (err) {
       console.error("Failed loading admin dashboard data:", err);
     } finally {
@@ -588,6 +628,18 @@ export default function AdminDashboardPage() {
   // ============================================================================
   // FILTERED TABLES
   // ============================================================================
+  const filteredSuppliers = useMemo(() => {
+    const q = supplierSearch.trim().toLowerCase();
+    if (!q) return suppliers;
+    return suppliers.filter((sp) =>
+      [sp.code, sp.name, sp.contact_person, sp.phone, sp.email, sp.address]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q))
+    );
+  }, [suppliers, supplierSearch]);
+
+  const activeSuppliers = useMemo(() => suppliers.filter((sp) => sp.is_active), [suppliers]);
+
   const filteredProducts = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
     if (!q) return products;
@@ -660,6 +712,7 @@ export default function AdminDashboardPage() {
     setRestockExpiry("2027-09-30");
     setRestockQty(100);
     setRestockNotes("Penerimaan barang dari PBF");
+    setRestockSupplierId(0);
     setIsRestockOpen(true);
   };
 
@@ -681,6 +734,82 @@ export default function AdminDashboardPage() {
     setEditCategory(product.category);
     setEditMinStock(product.min_stock_alert);
     setEditPrices(Object.fromEntries(product.units.map((u) => [u.id, u.price])));
+  };
+
+  const openSupplierForm = (supplier?: Supplier) => {
+    if (supplier) {
+      setEditingSupplier(supplier);
+      setSupplierForm({
+        code: supplier.code,
+        name: supplier.name,
+        contact_person: supplier.contact_person || "",
+        phone: supplier.phone || "",
+        email: supplier.email || "",
+        address: supplier.address || "",
+        notes: supplier.notes || "",
+      });
+    } else {
+      const nextNo =
+        suppliers.reduce((max, sp) => {
+          const n = parseInt(sp.code.replace(/\D/g, ""), 10);
+          return Number.isFinite(n) && n > max ? n : max;
+        }, 0) + 1;
+      setEditingSupplier(null);
+      setSupplierForm({ ...EMPTY_SUPPLIER_FORM, code: `SUP-${String(nextNo).padStart(3, "0")}` });
+    }
+    setIsSupplierFormOpen(true);
+  };
+
+  const handleSaveSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      if (editingSupplier) {
+        await updateSupplier(editingSupplier.id, supplierForm);
+      } else {
+        await createSupplier(supplierForm);
+      }
+      setIsSupplierFormOpen(false);
+      await loadAllData();
+      showToast(
+        "success",
+        `Supplier "${supplierForm.name.trim()}" berhasil ${editingSupplier ? "diperbarui" : "ditambahkan"}.`
+      );
+    } catch (err: unknown) {
+      showToast("error", err instanceof Error ? err.message : "Gagal menyimpan supplier.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggleSupplier = async (supplier: Supplier) => {
+    try {
+      await toggleSupplierStatus(supplier.id, !supplier.is_active);
+      await loadAllData();
+      showToast(
+        "success",
+        `Supplier ${supplier.name} ${supplier.is_active ? "dinonaktifkan" : "diaktifkan kembali"}.`
+      );
+    } catch (err: unknown) {
+      showToast("error", err instanceof Error ? err.message : "Gagal mengubah status supplier.");
+    }
+  };
+
+  const handleDeleteSupplier = async () => {
+    if (!deletingSupplier) return;
+    setSubmitting(true);
+    try {
+      await deleteSupplier(deletingSupplier.id);
+      const name = deletingSupplier.name;
+      setDeletingSupplier(null);
+      await loadAllData();
+      showToast("success", `Supplier "${name}" berhasil dihapus.`);
+    } catch (err: unknown) {
+      setDeletingSupplier(null);
+      showToast("error", err instanceof Error ? err.message : "Gagal menghapus supplier.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const openAddStaffModal = () => {
@@ -744,7 +873,13 @@ export default function AdminDashboardPage() {
         batch_number: restockBatchNumber,
         expiry_date: restockExpiry,
         quantity_base_unit: restockQty,
-        notes: restockNotes,
+        notes: (() => {
+          const sup = suppliers.find((sp) => sp.id === restockSupplierId);
+          const base = restockNotes.trim();
+          if (!sup) return base;
+          return base ? `${base} (Supplier: ${sup.name})` : `Penerimaan dari ${sup.name}`;
+        })(),
+        supplier_id: restockSupplierId || null,
       });
       setIsRestockOpen(false);
       await loadAllData();
@@ -948,6 +1083,7 @@ export default function AdminDashboardPage() {
         {[
           { id: "overview", label: "Ringkasan KPI", icon: LayoutDashboard },
           { id: "products", label: "Kelola Obat & Restok", icon: Pill },
+          { id: "suppliers", label: "Supplier", icon: Truck },
           { id: "reports", label: "Laporan Penjualan", icon: BarChart3 },
           { id: "transactions", label: "Riwayat Transaksi", icon: Receipt },
           { id: "mutations", label: "Log Mutasi Stok", icon: History },
@@ -1453,6 +1589,139 @@ export default function AdminDashboardPage() {
                             </tr>
                           );
                         })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* =================================================================
+              TAB: SUPPLIER (DATA MASTER PBF / DISTRIBUTOR)
+              ================================================================= */}
+          {activeTab === "suppliers" && (
+            <div className="space-y-4">
+              <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 p-3.5 rounded-xl border border-border bg-card shadow-sm">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <input
+                    type="text"
+                    value={supplierSearch}
+                    onChange={(e) => setSupplierSearch(e.target.value)}
+                    placeholder="Cari kode, nama supplier, kontak, telepon, atau alamat..."
+                    aria-label="Cari supplier"
+                    className="w-full h-9 pl-9 pr-3 rounded-lg border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="text-[11px] text-muted-foreground whitespace-nowrap">
+                    {activeSuppliers.length}/{suppliers.length} supplier aktif
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openSupplierForm()}
+                    disabled={Boolean(supplierLoadError)}
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold shadow-sm"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Tambah Supplier
+                  </button>
+                </div>
+              </div>
+
+              {supplierLoadError && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{supplierLoadError}</span>
+                </div>
+              )}
+
+              <div className="rounded-xl border border-border bg-card shadow-sm overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-muted/50 border-b border-border text-muted-foreground uppercase text-[10px] font-bold tracking-wider">
+                      <tr>
+                        <th className="px-4 py-3">Supplier</th>
+                        <th className="px-4 py-3">Kontak</th>
+                        <th className="px-4 py-3">Alamat &amp; Catatan</th>
+                        <th className="px-4 py-3">Status</th>
+                        <th className="px-4 py-3 text-right">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {filteredSuppliers.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-10 text-center text-muted-foreground">
+                            {suppliers.length === 0
+                              ? "Belum ada data supplier. Klik \"Tambah Supplier\" untuk menambahkan PBF / distributor."
+                              : "Tidak ada supplier yang cocok dengan pencarian."}
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredSuppliers.map((sp) => (
+                          <tr key={sp.id} className={`hover:bg-muted/20 ${sp.is_active ? "" : "opacity-60"}`}>
+                            <td className="px-4 py-3.5 align-top">
+                              <div className="font-bold text-foreground text-sm">{sp.name}</div>
+                              <span className="inline-block mt-1 font-mono text-[10px] bg-muted px-1.5 py-0.5 rounded text-muted-foreground">
+                                {sp.code}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3.5 align-top space-y-0.5">
+                              <div className="text-foreground">{sp.contact_person || "-"}</div>
+                              {sp.phone && <div className="font-mono text-muted-foreground">{sp.phone}</div>}
+                              {sp.email && <div className="font-mono text-muted-foreground">{sp.email}</div>}
+                            </td>
+                            <td className="px-4 py-3.5 align-top max-w-[320px]">
+                              <div className="text-foreground">{sp.address || "-"}</div>
+                              {sp.notes && <div className="text-[11px] text-muted-foreground mt-0.5">{sp.notes}</div>}
+                            </td>
+                            <td className="px-4 py-3.5 align-top">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  sp.is_active
+                                    ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                                    : "bg-rose-500/10 text-rose-600"
+                                }`}
+                              >
+                                <span className={`h-1.5 w-1.5 rounded-full ${sp.is_active ? "bg-emerald-500" : "bg-rose-500"}`} />
+                                {sp.is_active ? "Aktif" : "Nonaktif"}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3.5 align-top text-right">
+                              <div className="inline-flex flex-wrap justify-end items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openSupplierForm(sp)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-border bg-background hover:bg-muted text-[11px] font-semibold"
+                                >
+                                  <Pencil className="h-3 w-3 text-sky-600" />
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleSupplier(sp)}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-semibold ${
+                                    sp.is_active
+                                      ? "border-amber-500/30 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10"
+                                      : "border-emerald-500/30 text-emerald-600 hover:bg-emerald-500/10"
+                                  }`}
+                                >
+                                  <Power className="h-3 w-3" />
+                                  {sp.is_active ? "Nonaktifkan" : "Aktifkan"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeletingSupplier(sp)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-rose-500/30 bg-rose-500/5 hover:bg-rose-500/10 text-rose-600 text-[11px] font-semibold"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  Hapus
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))
                       )}
                     </tbody>
                   </table>
@@ -2410,6 +2679,173 @@ export default function AdminDashboardPage() {
       )}
 
       {/* =====================================================================
+          MODAL: TAMBAH / EDIT SUPPLIER
+          ===================================================================== */}
+      {isSupplierFormOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-border bg-card shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border bg-muted/30">
+              <div>
+                <h3 className="text-sm font-bold text-foreground">
+                  {editingSupplier ? "Edit Supplier" : "Tambah Supplier Baru"}
+                </h3>
+                <p className="text-[11px] text-muted-foreground">Data PBF / distributor tempat apotek membeli obat.</p>
+              </div>
+              <button
+                type="button"
+                aria-label="Tutup"
+                onClick={() => setIsSupplierFormOpen(false)}
+                className="p-1 rounded-lg text-muted-foreground hover:bg-muted"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveSupplier} className="p-5 space-y-3.5">
+              <div className="grid grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label htmlFor="sup-code" className="text-xs font-semibold text-foreground">Kode</label>
+                  <input
+                    id="sup-code"
+                    type="text"
+                    required
+                    value={supplierForm.code}
+                    onChange={(e) => setSupplierForm((f) => ({ ...f, code: e.target.value }))}
+                    className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs font-mono uppercase"
+                  />
+                </div>
+                <div className="col-span-2 space-y-1">
+                  <label htmlFor="sup-name" className="text-xs font-semibold text-foreground">Nama supplier</label>
+                  <input
+                    id="sup-name"
+                    type="text"
+                    required
+                    value={supplierForm.name}
+                    onChange={(e) => setSupplierForm((f) => ({ ...f, name: e.target.value }))}
+                    placeholder="Contoh: PT Sehat Sentosa Farma"
+                    className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label htmlFor="sup-contact" className="text-xs font-semibold text-foreground">Nama kontak</label>
+                  <input
+                    id="sup-contact"
+                    type="text"
+                    value={supplierForm.contact_person}
+                    onChange={(e) => setSupplierForm((f) => ({ ...f, contact_person: e.target.value }))}
+                    className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="sup-phone" className="text-xs font-semibold text-foreground">Telepon</label>
+                  <input
+                    id="sup-phone"
+                    type="tel"
+                    value={supplierForm.phone}
+                    onChange={(e) => setSupplierForm((f) => ({ ...f, phone: e.target.value }))}
+                    placeholder="022-xxxxxxx"
+                    className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs font-mono"
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="sup-email" className="text-xs font-semibold text-foreground">Email</label>
+                <input
+                  id="sup-email"
+                  type="email"
+                  value={supplierForm.email}
+                  onChange={(e) => setSupplierForm((f) => ({ ...f, email: e.target.value }))}
+                  placeholder="order@supplier.co.id"
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="sup-address" className="text-xs font-semibold text-foreground">Alamat</label>
+                <textarea
+                  id="sup-address"
+                  rows={2}
+                  value={supplierForm.address}
+                  onChange={(e) => setSupplierForm((f) => ({ ...f, address: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-lg border border-input bg-background text-xs resize-none"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="sup-notes" className="text-xs font-semibold text-foreground">Catatan</label>
+                <input
+                  id="sup-notes"
+                  type="text"
+                  value={supplierForm.notes}
+                  onChange={(e) => setSupplierForm((f) => ({ ...f, notes: e.target.value }))}
+                  placeholder="Contoh: jadwal kirim, termin pembayaran"
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setIsSupplierFormOpen(false)}
+                  className="h-9 px-4 rounded-lg border border-input text-xs font-semibold text-muted-foreground hover:bg-muted"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="h-9 px-5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold"
+                >
+                  {submitting ? "Menyimpan..." : editingSupplier ? "Simpan Perubahan" : "Simpan Supplier"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL: KONFIRMASI HAPUS SUPPLIER
+          ===================================================================== */}
+      {deletingSupplier && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4">
+          <div role="alertdialog" aria-labelledby="del-sup-title" className="w-full max-w-sm rounded-2xl border border-border bg-card shadow-2xl p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="h-10 w-10 shrink-0 rounded-full bg-rose-500/10 text-rose-600 flex items-center justify-center">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 id="del-sup-title" className="text-sm font-bold text-foreground">
+                  Hapus supplier {deletingSupplier.name}?
+                </h3>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Data supplier dihapus permanen. Jika supplier ini sudah pernah memasok batch obat, penghapusan
+                  akan ditolak; nonaktifkan saja agar riwayatnya tetap tersimpan.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeletingSupplier(null)}
+                className="h-9 px-4 rounded-lg border border-input text-xs font-semibold text-muted-foreground hover:bg-muted"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteSupplier}
+                disabled={submitting}
+                className="h-9 px-5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-xs font-bold"
+              >
+                {submitting ? "Menghapus..." : "Hapus Supplier"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
           MODAL: RESTOK BATCH FEFO
           ===================================================================== */}
       {isRestockOpen && (
@@ -2483,6 +2919,25 @@ export default function AdminDashboardPage() {
                   onChange={(e) => setRestockQty(Math.max(1, parseInt(e.target.value) || 1))}
                   className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs font-mono"
                 />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="restock-supplier" className="text-xs font-semibold text-foreground">
+                  Supplier (opsional)
+                </label>
+                <select
+                  id="restock-supplier"
+                  value={restockSupplierId}
+                  onChange={(e) => setRestockSupplierId(parseInt(e.target.value) || 0)}
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
+                >
+                  <option value={0}>Tanpa supplier</option>
+                  {activeSuppliers.map((sp) => (
+                    <option key={sp.id} value={sp.id}>
+                      {sp.name} ({sp.code})
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="space-y-1">
