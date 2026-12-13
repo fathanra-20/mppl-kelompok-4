@@ -13,6 +13,9 @@ import type {
   UpdateProductPayload,
   Supplier,
   SupplierInput,
+  MasterItem,
+  MasterItemInput,
+  AddProductUnitPayload,
 } from "./types";
 
 /**
@@ -452,6 +455,8 @@ const STORAGE_KEYS = {
   MUTATIONS: "sima_store_mutations",
   AUTH_USER: "sima_auth_user",
   SUPPLIERS: "sima_store_suppliers",
+  CATEGORIES: "sima_store_categories",
+  UNITS: "sima_store_units",
 } as const;
 
 let localProducts: Product[] = JSON.parse(JSON.stringify(INITIAL_PRODUCTS));
@@ -1880,4 +1885,335 @@ export async function deleteSupplier(id: number): Promise<void> {
   const inUse = getLocalProducts().some((p) => p.batches.some((b) => b.supplier_id === id));
   if (inUse) throw new Error(inUseMessage);
   saveLocalSuppliers(getLocalSuppliers().filter((s) => s.id !== id));
+}
+
+// ============================================================================
+// V4: DATA MASTER KATEGORI OBAT & SATUAN KEMASAN (CRUD)
+// ============================================================================
+
+const SEED_DATE = "2026-10-01T08:00:00.000Z";
+
+const INITIAL_CATEGORIES: MasterItem[] = [
+  ["Analgesik & Antipiretik", "Pereda nyeri dan penurun demam"],
+  ["Antibiotik", "Obat keras, wajib resep dokter"],
+  ["Batuk & Flu", "Obat batuk, pilek, dan flu"],
+  ["Antihistamin", "Obat alergi"],
+  ["Vitamin & Suplemen", null],
+  ["Obat Lambung", "Antasida dan obat maag"],
+  ["Obat Bebas", "Obat bebas tanpa resep"],
+  ["Lainnya", null],
+].map(([name, description], i) => ({
+  id: i + 1,
+  name: name as string,
+  description: description as string | null,
+  is_active: true,
+  created_at: SEED_DATE,
+}));
+
+const INITIAL_UNITS: MasterItem[] = [
+  ["TABLET", "Satuan terkecil tablet"],
+  ["KAPSUL", "Satuan terkecil kapsul"],
+  ["KAPLET", null],
+  ["STRIP", "Kemasan strip / blister"],
+  ["BOX", "Kemasan kotak"],
+  ["BOTOL", "Sirup, tetes, atau tablet dalam botol"],
+  ["TUBE", "Salep / krim"],
+  ["AMPUL", "Sediaan injeksi"],
+  ["SACHET", null],
+  ["ML", "Mililiter"],
+  ["BUNGKUS", "Racikan puyer / kapsul racik"],
+].map(([name, description], i) => ({
+  id: i + 1,
+  name: name as string,
+  description: description as string | null,
+  is_active: true,
+  created_at: SEED_DATE,
+}));
+
+type MasterKind = "category" | "unit";
+
+const MASTER_CONFIG: Record<
+  MasterKind,
+  { table: string; storageKey: string; seed: MasterItem[]; label: string; migration: string }
+> = {
+  category: {
+    table: "categories",
+    storageKey: STORAGE_KEYS.CATEGORIES,
+    seed: INITIAL_CATEGORIES,
+    label: "Kategori",
+    migration: "supabase/migration_v4_kategori_satuan.sql",
+  },
+  unit: {
+    table: "units",
+    storageKey: STORAGE_KEYS.UNITS,
+    seed: INITIAL_UNITS,
+    label: "Satuan",
+    migration: "supabase/migration_v4_kategori_satuan.sql",
+  },
+};
+
+function masterTableMissing(kind: MasterKind): Error {
+  const cfg = MASTER_CONFIG[kind];
+  return new Error(
+    `Tabel ${cfg.label.toLowerCase()} belum ada di database. Jalankan ${cfg.migration} di Supabase SQL Editor.`
+  );
+}
+
+function normalizeMasterName(kind: MasterKind, raw: string): string {
+  const cleaned = raw.trim().replace(/\s+/g, " ");
+  return kind === "unit" ? cleaned.toUpperCase() : cleaned;
+}
+
+function getLocalMaster(kind: MasterKind): MasterItem[] {
+  const cfg = MASTER_CONFIG[kind];
+  return readLocalStore<MasterItem[]>(cfg.storageKey, cfg.seed, cfg.seed);
+}
+
+function saveLocalMaster(kind: MasterKind, list: MasterItem[]): void {
+  writeLocalStore(MASTER_CONFIG[kind].storageKey, list);
+}
+
+/** Berapa obat (termasuk yang diarsipkan) yang memakai nama kategori/satuan ini. */
+async function countMasterUsage(kind: MasterKind, name: string): Promise<number> {
+  if (isSupabaseConfigured && supabase) {
+    if (kind === "category") {
+      const { count, error } = await supabase
+        .from("products")
+        .select("id", { count: "exact", head: true })
+        .eq("category", name);
+      if (error) throw new Error(error.message);
+      return count || 0;
+    }
+    const [{ count: unitCount, error: e1 }, { count: baseCount, error: e2 }] = await Promise.all([
+      supabase.from("product_units").select("id", { count: "exact", head: true }).ilike("unit_name", name),
+      supabase.from("products").select("id", { count: "exact", head: true }).ilike("base_unit", name),
+    ]);
+    if (e1) throw new Error(e1.message);
+    if (e2) throw new Error(e2.message);
+    return Math.max(unitCount || 0, baseCount || 0);
+  }
+
+  const products = getLocalProducts();
+  if (kind === "category") return products.filter((p) => p.category === name).length;
+  const upper = name.toUpperCase();
+  return products.filter(
+    (p) => p.base_unit.toUpperCase() === upper || p.units.some((u) => u.unit_name.toUpperCase() === upper)
+  ).length;
+}
+
+async function listMaster(kind: MasterKind): Promise<MasterItem[]> {
+  const cfg = MASTER_CONFIG[kind];
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase
+      .from(cfg.table)
+      .select("id, name, description, is_active, created_at")
+      .order("name", { ascending: true });
+    if (error) {
+      if (isMissingTableOrColumnError(error)) throw masterTableMissing(kind);
+      throw new Error(error.message);
+    }
+    return (data || []) as MasterItem[];
+  }
+  return getLocalMaster(kind).sort((a, b) => a.name.localeCompare(b.name, "id"));
+}
+
+async function createMaster(kind: MasterKind, input: MasterItemInput): Promise<void> {
+  const cfg = MASTER_CONFIG[kind];
+  const name = normalizeMasterName(kind, input.name);
+  const description = input.description?.trim() || null;
+  if (!name) throw new Error(`Nama ${cfg.label.toLowerCase()} wajib diisi.`);
+
+  if (isSupabaseConfigured && supabase) {
+    const { error } = await supabase.from(cfg.table).insert({ name, description, is_active: true });
+    if (error) {
+      if (error.code === "23505") throw new Error(`${cfg.label} "${name}" sudah ada.`);
+      if (isMissingTableOrColumnError(error)) throw masterTableMissing(kind);
+      throw new Error(error.message);
+    }
+    return;
+  }
+
+  const list = getLocalMaster(kind);
+  if (list.some((m) => m.name.toLowerCase() === name.toLowerCase())) {
+    throw new Error(`${cfg.label} "${name}" sudah ada.`);
+  }
+  list.push({ id: nextNumericId(list), name, description, is_active: true, created_at: new Date().toISOString() });
+  saveLocalMaster(kind, list);
+}
+
+async function updateMaster(kind: MasterKind, item: MasterItem, input: MasterItemInput): Promise<void> {
+  const cfg = MASTER_CONFIG[kind];
+  const name = normalizeMasterName(kind, input.name);
+  const description = input.description?.trim() || null;
+  if (!name) throw new Error(`Nama ${cfg.label.toLowerCase()} wajib diisi.`);
+
+  const renamed = name !== item.name;
+  if (renamed && kind === "unit" && (await countMasterUsage("unit", item.name)) > 0) {
+    throw new Error(
+      `Satuan ${item.name} sudah dipakai obat, jadi namanya tidak bisa diganti. Keterangannya tetap bisa diubah.`
+    );
+  }
+
+  if (isSupabaseConfigured && supabase) {
+    const { error } = await supabase.from(cfg.table).update({ name, description }).eq("id", item.id);
+    if (error) {
+      if (error.code === "23505") throw new Error(`${cfg.label} "${name}" sudah ada.`);
+      if (isMissingTableOrColumnError(error)) throw masterTableMissing(kind);
+      throw new Error(error.message);
+    }
+    if (renamed && kind === "category") {
+      // Kategori disimpan sebagai teks di products: ikut ganti nama.
+      const { error: prodErr } = await supabase
+        .from("products")
+        .update({ category: name })
+        .eq("category", item.name);
+      if (prodErr) throw new Error(prodErr.message);
+    }
+    return;
+  }
+
+  const list = getLocalMaster(kind);
+  if (list.some((m) => m.id !== item.id && m.name.toLowerCase() === name.toLowerCase())) {
+    throw new Error(`${cfg.label} "${name}" sudah ada.`);
+  }
+  const target = list.find((m) => m.id === item.id);
+  if (!target) throw new Error(`${cfg.label} tidak ditemukan.`);
+  target.name = name;
+  target.description = description;
+  saveLocalMaster(kind, list);
+
+  if (renamed && kind === "category") {
+    const products = getLocalProducts();
+    products.forEach((p) => {
+      if (p.category === item.name) p.category = name;
+    });
+    saveLocalProducts(products);
+  }
+}
+
+async function toggleMaster(kind: MasterKind, id: number, is_active: boolean): Promise<void> {
+  const cfg = MASTER_CONFIG[kind];
+  if (isSupabaseConfigured && supabase) {
+    const { error } = await supabase.from(cfg.table).update({ is_active }).eq("id", id);
+    if (error) {
+      if (isMissingTableOrColumnError(error)) throw masterTableMissing(kind);
+      throw new Error(error.message);
+    }
+    return;
+  }
+  const list = getLocalMaster(kind);
+  const target = list.find((m) => m.id === id);
+  if (!target) throw new Error(`${cfg.label} tidak ditemukan.`);
+  target.is_active = is_active;
+  saveLocalMaster(kind, list);
+}
+
+async function deleteMaster(kind: MasterKind, item: MasterItem): Promise<void> {
+  const cfg = MASTER_CONFIG[kind];
+  const usage = await countMasterUsage(kind, item.name);
+  if (usage > 0) {
+    throw new Error(
+      `${cfg.label} "${item.name}" masih dipakai ${usage} obat, jadi tidak bisa dihapus. Nonaktifkan saja agar tidak muncul di pilihan.`
+    );
+  }
+
+  if (isSupabaseConfigured && supabase) {
+    const { error } = await supabase.from(cfg.table).delete().eq("id", item.id);
+    if (error) {
+      if (isMissingTableOrColumnError(error)) throw masterTableMissing(kind);
+      throw new Error(error.message);
+    }
+    return;
+  }
+  saveLocalMaster(
+    kind,
+    getLocalMaster(kind).filter((m) => m.id !== item.id)
+  );
+}
+
+export const getCategories = () => listMaster("category");
+export const createCategory = (input: MasterItemInput) => createMaster("category", input);
+export const updateCategory = (item: MasterItem, input: MasterItemInput) => updateMaster("category", item, input);
+export const toggleCategoryStatus = (id: number, is_active: boolean) => toggleMaster("category", id, is_active);
+export const deleteCategory = (item: MasterItem) => deleteMaster("category", item);
+
+export const getUnits = () => listMaster("unit");
+export const createUnit = (input: MasterItemInput) => createMaster("unit", input);
+export const updateUnit = (item: MasterItem, input: MasterItemInput) => updateMaster("unit", item, input);
+export const toggleUnitStatus = (id: number, is_active: boolean) => toggleMaster("unit", id, is_active);
+export const deleteUnit = (item: MasterItem) => deleteMaster("unit", item);
+
+// ----------------------------------------------------------------------------
+// Satuan kemasan per obat (tambah / hapus pada obat yang sudah ada)
+// ----------------------------------------------------------------------------
+
+export async function addProductUnit(productId: number, payload: AddProductUnitPayload): Promise<void> {
+  const unitName = payload.unit_name.trim().toUpperCase();
+  const factor = Math.floor(Number(payload.conversion_factor) || 0);
+  const price = Number(payload.price);
+
+  if (!unitName) throw new Error("Pilih satuan yang akan ditambahkan.");
+  if (factor < 2) throw new Error("Konversi satuan kemasan minimal 2 satuan dasar.");
+  if (!Number.isFinite(price) || price < 0) throw new Error("Harga satuan tidak boleh kosong atau negatif.");
+
+  if (isSupabaseConfigured && supabase) {
+    const { error } = await supabase.from("product_units").insert({
+      product_id: productId,
+      unit_name: unitName,
+      conversion_factor: factor,
+      price,
+      is_base_unit: false,
+    });
+    if (error) {
+      if (error.code === "23505") throw new Error(`Obat ini sudah punya satuan ${unitName}.`);
+      throw new Error(error.message);
+    }
+    return;
+  }
+
+  const products = getLocalProducts();
+  const prod = products.find((p) => p.id === productId);
+  if (!prod) throw new Error("Obat tidak ditemukan.");
+  if (prod.units.some((u) => u.unit_name.toUpperCase() === unitName)) {
+    throw new Error(`Obat ini sudah punya satuan ${unitName}.`);
+  }
+  const nextUnitId =
+    products.reduce((max, p) => Math.max(max, ...p.units.map((u) => u.id)), 0) + 1;
+  prod.units.push({
+    id: nextUnitId,
+    product_id: productId,
+    unit_name: unitName,
+    conversion_factor: factor,
+    price,
+    is_base_unit: false,
+  });
+  prod.units.sort((a, b) => a.conversion_factor - b.conversion_factor);
+  saveLocalProducts(products);
+}
+
+/** Hapus satuan kemasan dari obat. Satuan dasar tidak bisa dihapus. */
+export async function deleteProductUnit(productId: number, unitId: number): Promise<void> {
+  if (isSupabaseConfigured && supabase) {
+    const { data, error: findErr } = await supabase
+      .from("product_units")
+      .select("id, is_base_unit")
+      .eq("id", unitId)
+      .eq("product_id", productId)
+      .maybeSingle();
+    if (findErr) throw new Error(findErr.message);
+    if (!data) throw new Error("Satuan tidak ditemukan.");
+    if (data.is_base_unit) throw new Error("Satuan dasar tidak bisa dihapus.");
+
+    const { error } = await supabase.from("product_units").delete().eq("id", unitId);
+    if (error) throw new Error(error.message);
+    return;
+  }
+
+  const products = getLocalProducts();
+  const prod = products.find((p) => p.id === productId);
+  const unit = prod?.units.find((u) => u.id === unitId);
+  if (!prod || !unit) throw new Error("Satuan tidak ditemukan.");
+  if (unit.is_base_unit) throw new Error("Satuan dasar tidak bisa dihapus.");
+  prod.units = prod.units.filter((u) => u.id !== unitId);
+  saveLocalProducts(products);
 }

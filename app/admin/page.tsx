@@ -30,6 +30,8 @@ import {
   Download,
   Archive,
   Truck,
+  Tags,
+  Ruler,
 } from "lucide-react";
 import {
   getProducts,
@@ -49,6 +51,18 @@ import {
   updateSupplier,
   toggleSupplierStatus,
   deleteSupplier,
+  getCategories,
+  createCategory,
+  updateCategory,
+  toggleCategoryStatus,
+  deleteCategory,
+  getUnits,
+  createUnit,
+  updateUnit,
+  toggleUnitStatus,
+  deleteUnit,
+  addProductUnit,
+  deleteProductUnit,
 } from "@/lib/db";
 import type {
   Product,
@@ -60,6 +74,7 @@ import type {
   CreateProductUnitInput,
   Supplier,
   SupplierInput,
+  MasterItem,
 } from "@/lib/types";
 import { formatRupiah, formatStockHierarchy, getExpiryStatus, getSaleableStockBase } from "@/lib/utils";
 import { useAuth } from "@/components/AuthProvider";
@@ -69,6 +84,7 @@ type AdminTab =
   | "overview"
   | "products"
   | "suppliers"
+  | "masters"
   | "reports"
   | "transactions"
   | "mutations"
@@ -84,6 +100,11 @@ const EMPTY_SUPPLIER_FORM: SupplierInput = {
   notes: "",
 };
 
+type MasterKind = "category" | "unit";
+
+const MASTER_LABEL: Record<MasterKind, string> = { category: "Kategori", unit: "Satuan" };
+
+/** Cadangan bila data master belum bisa dimuat (mis. migrasi v4 belum dijalankan). */
 const CATEGORIES = [
   "Analgesik & Antipiretik",
   "Antibiotik",
@@ -94,6 +115,8 @@ const CATEGORIES = [
   "Obat Bebas",
   "Lainnya",
 ];
+
+const FALLBACK_UNITS = ["TABLET", "KAPSUL", "STRIP", "BOX", "BOTOL", "TUBE", "AMPUL", "SACHET", "ML", "BUNGKUS"];
 
 /** Tanggal lokal (zona waktu browser) dalam format YYYY-MM-DD */
 function toLocalDateKey(date: Date): string {
@@ -194,6 +217,23 @@ export default function AdminDashboardPage() {
   const [supplierForm, setSupplierForm] = useState<SupplierInput>(EMPTY_SUPPLIER_FORM);
   const [deletingSupplier, setDeletingSupplier] = useState<Supplier | null>(null);
 
+  // Data master kategori & satuan
+  const [categories, setCategories] = useState<MasterItem[]>([]);
+  const [units, setUnits] = useState<MasterItem[]>([]);
+  const [masterLoadError, setMasterLoadError] = useState<string | null>(null);
+  const [masterForm, setMasterForm] = useState<{
+    kind: MasterKind;
+    item: MasterItem | null;
+    name: string;
+    description: string;
+  } | null>(null);
+  const [masterDeleting, setMasterDeleting] = useState<{ kind: MasterKind; item: MasterItem } | null>(null);
+
+  // Tambah satuan kemasan pada obat yang sedang diedit
+  const [newProdUnitName, setNewProdUnitName] = useState("");
+  const [newProdUnitFactor, setNewProdUnitFactor] = useState(10);
+  const [newProdUnitPrice, setNewProdUnitPrice] = useState(0);
+
   const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   // Filters
@@ -291,6 +331,18 @@ export default function AdminDashboardPage() {
       } catch (supErr) {
         setSuppliers([]);
         setSupplierLoadError(supErr instanceof Error ? supErr.message : "Gagal memuat data supplier.");
+      }
+      try {
+        const [catData, unitData] = await Promise.all([getCategories(), getUnits()]);
+        setCategories(catData);
+        setUnits(unitData);
+        setMasterLoadError(null);
+      } catch (masterErr) {
+        setCategories([]);
+        setUnits([]);
+        setMasterLoadError(
+          masterErr instanceof Error ? masterErr.message : "Gagal memuat data kategori & satuan."
+        );
       }
     } catch (err) {
       console.error("Failed loading admin dashboard data:", err);
@@ -628,6 +680,30 @@ export default function AdminDashboardPage() {
   // ============================================================================
   // FILTERED TABLES
   // ============================================================================
+  const categoryOptions = useMemo(() => {
+    const active = categories.filter((c) => c.is_active).map((c) => c.name);
+    return active.length > 0 ? active : CATEGORIES;
+  }, [categories]);
+
+  const unitOptions = useMemo(() => {
+    const active = units.filter((u) => u.is_active).map((u) => u.name);
+    return active.length > 0 ? active : FALLBACK_UNITS;
+  }, [units]);
+
+  /** Jumlah obat aktif yang memakai tiap kategori / satuan (untuk kolom "Dipakai"). */
+  const masterUsage = useMemo(() => {
+    const cat: Record<string, number> = {};
+    const unit: Record<string, number> = {};
+    for (const p of products) {
+      cat[p.category] = (cat[p.category] || 0) + 1;
+      const names = new Set([p.base_unit.toUpperCase(), ...p.units.map((u) => u.unit_name.toUpperCase())]);
+      names.forEach((n) => {
+        unit[n] = (unit[n] || 0) + 1;
+      });
+    }
+    return { category: cat, unit };
+  }, [products]);
+
   const filteredSuppliers = useMemo(() => {
     const q = supplierSearch.trim().toLowerCase();
     if (!q) return suppliers;
@@ -685,7 +761,7 @@ export default function AdminDashboardPage() {
   const openAddProductModal = () => {
     setNewSku(`MED-${String(products.length + 1).padStart(3, "0")}`);
     setNewName("");
-    setNewCategory(CATEGORIES[0]);
+    setNewCategory(categoryOptions[0] || CATEGORIES[0]);
     setNewBaseUnit("TABLET");
     setNewMinStock(50);
     setNewUnits([
@@ -734,6 +810,121 @@ export default function AdminDashboardPage() {
     setEditCategory(product.category);
     setEditMinStock(product.min_stock_alert);
     setEditPrices(Object.fromEntries(product.units.map((u) => [u.id, u.price])));
+    setNewProdUnitName("");
+    setNewProdUnitFactor(10);
+    setNewProdUnitPrice(0);
+  };
+
+  /** Muat ulang produk setelah satuan diubah, dan segarkan modal edit. */
+  const refreshEditingProduct = async (productId: number) => {
+    const fresh = await getProducts();
+    setProducts(fresh);
+    const updated = fresh.find((p) => p.id === productId) || null;
+    setEditingProduct(updated);
+    if (updated) {
+      setEditPrices((prev) => {
+        const next: Record<number, number> = {};
+        updated.units.forEach((u) => {
+          next[u.id] = prev[u.id] ?? u.price;
+        });
+        return next;
+      });
+    }
+  };
+
+  const handleAddProductUnit = async () => {
+    if (!editingProduct) return;
+    setSubmitting(true);
+    try {
+      await addProductUnit(editingProduct.id, {
+        unit_name: newProdUnitName,
+        conversion_factor: newProdUnitFactor,
+        price: newProdUnitPrice,
+      });
+      await refreshEditingProduct(editingProduct.id);
+      showToast("success", `Satuan ${newProdUnitName} ditambahkan ke ${editingProduct.name}.`);
+      setNewProdUnitName("");
+      setNewProdUnitPrice(0);
+    } catch (err: unknown) {
+      showToast("error", err instanceof Error ? err.message : "Gagal menambah satuan.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDeleteProductUnit = async (unitId: number, unitName: string) => {
+    if (!editingProduct) return;
+    setSubmitting(true);
+    try {
+      await deleteProductUnit(editingProduct.id, unitId);
+      await refreshEditingProduct(editingProduct.id);
+      showToast("success", `Satuan ${unitName} dihapus dari ${editingProduct.name}.`);
+    } catch (err: unknown) {
+      showToast("error", err instanceof Error ? err.message : "Gagal menghapus satuan.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // ----- Kategori & Satuan (data master) -----
+  const openMasterForm = (kind: MasterKind, item?: MasterItem) => {
+    setMasterForm({ kind, item: item || null, name: item?.name || "", description: item?.description || "" });
+  };
+
+  const handleSaveMaster = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!masterForm) return;
+    const { kind, item, name, description } = masterForm;
+    setSubmitting(true);
+    try {
+      const input = { name, description };
+      if (kind === "category") {
+        if (item) await updateCategory(item, input);
+        else await createCategory(input);
+      } else {
+        if (item) await updateUnit(item, input);
+        else await createUnit(input);
+      }
+      setMasterForm(null);
+      await loadAllData();
+      showToast("success", `${MASTER_LABEL[kind]} "${name.trim()}" berhasil ${item ? "diperbarui" : "ditambahkan"}.`);
+    } catch (err: unknown) {
+      showToast("error", err instanceof Error ? err.message : "Gagal menyimpan data.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggleMaster = async (kind: MasterKind, item: MasterItem) => {
+    try {
+      if (kind === "category") await toggleCategoryStatus(item.id, !item.is_active);
+      else await toggleUnitStatus(item.id, !item.is_active);
+      await loadAllData();
+      showToast(
+        "success",
+        `${MASTER_LABEL[kind]} ${item.name} ${item.is_active ? "dinonaktifkan" : "diaktifkan kembali"}.`
+      );
+    } catch (err: unknown) {
+      showToast("error", err instanceof Error ? err.message : "Gagal mengubah status.");
+    }
+  };
+
+  const handleDeleteMaster = async () => {
+    if (!masterDeleting) return;
+    const { kind, item } = masterDeleting;
+    setSubmitting(true);
+    try {
+      if (kind === "category") await deleteCategory(item);
+      else await deleteUnit(item);
+      setMasterDeleting(null);
+      await loadAllData();
+      showToast("success", `${MASTER_LABEL[kind]} "${item.name}" berhasil dihapus.`);
+    } catch (err: unknown) {
+      setMasterDeleting(null);
+      showToast("error", err instanceof Error ? err.message : "Gagal menghapus data.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const openSupplierForm = (supplier?: Supplier) => {
@@ -1084,6 +1275,7 @@ export default function AdminDashboardPage() {
           { id: "overview", label: "Ringkasan KPI", icon: LayoutDashboard },
           { id: "products", label: "Kelola Obat & Restok", icon: Pill },
           { id: "suppliers", label: "Supplier", icon: Truck },
+          { id: "masters", label: "Kategori & Satuan", icon: Tags },
           { id: "reports", label: "Laporan Penjualan", icon: BarChart3 },
           { id: "transactions", label: "Riwayat Transaksi", icon: Receipt },
           { id: "mutations", label: "Log Mutasi Stok", icon: History },
@@ -1594,6 +1786,234 @@ export default function AdminDashboardPage() {
                   </table>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* =================================================================
+              TAB: KATEGORI & SATUAN (DATA MASTER)
+              ================================================================= */}
+          {activeTab === "masters" && (
+            <div className="space-y-4">
+              {masterLoadError && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{masterLoadError}</span>
+                </div>
+              )}
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+                <div className="rounded-xl border border-border bg-card shadow-sm overflow-hidden">
+                  <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-border">
+                    <div>
+                      <h2 className="text-sm font-bold text-foreground flex items-center gap-2">
+                        <Tags className="h-4 w-4 text-emerald-600" />
+                        Kategori Obat
+                      </h2>
+                      <p className="text-[11px] text-muted-foreground">Pilihan kategori pada form obat dan filter di halaman Kasir.</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openMasterForm("category")}
+                      disabled={Boolean(masterLoadError)}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold shadow-sm whitespace-nowrap"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Tambah Kategori
+                    </button>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-muted/50 border-b border-border text-muted-foreground uppercase text-[10px] font-bold tracking-wider">
+                        <tr>
+                          <th className="px-4 py-2.5">Nama</th>
+                          <th className="px-4 py-2.5 text-right">Dipakai</th>
+                          <th className="px-4 py-2.5">Status</th>
+                          <th className="px-4 py-2.5 text-right">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {categories.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">
+                              Belum ada data.
+                            </td>
+                          </tr>
+                        ) : (
+                          categories.map((m) => {
+                            const used = masterUsage.category[m.name] || 0;
+                            return (
+                              <tr key={m.id} className={`hover:bg-muted/20 ${m.is_active ? "" : "opacity-60"}`}>
+                                <td className="px-4 py-2.5 align-top">
+                                  <div className="font-semibold text-foreground">{m.name}</div>
+                                  {m.description && (
+                                    <div className="text-[11px] text-muted-foreground">{m.description}</div>
+                                  )}
+                                </td>
+                                <td className="px-4 py-2.5 align-top text-right font-mono text-muted-foreground whitespace-nowrap">
+                                  {used} obat
+                                </td>
+                                <td className="px-4 py-2.5 align-top">
+                                  <span
+                                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                      m.is_active
+                                        ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                                        : "bg-rose-500/10 text-rose-600"
+                                    }`}
+                                  >
+                                    {m.is_active ? "Aktif" : "Nonaktif"}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-2.5 align-top text-right">
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      aria-label={`Edit ${m.name}`}
+                                      title="Edit"
+                                      onClick={() => openMasterForm("category", m)}
+                                      className="p-1.5 rounded-md border border-border bg-background hover:bg-muted"
+                                    >
+                                      <Pencil className="h-3.5 w-3.5 text-sky-600" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`${m.is_active ? "Nonaktifkan" : "Aktifkan"} ${m.name}`}
+                                      title={m.is_active ? "Nonaktifkan" : "Aktifkan"}
+                                      onClick={() => handleToggleMaster("category", m)}
+                                      className={`p-1.5 rounded-md border ${
+                                        m.is_active
+                                          ? "border-amber-500/30 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10"
+                                          : "border-emerald-500/30 text-emerald-600 hover:bg-emerald-500/10"
+                                      }`}
+                                    >
+                                      <Power className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`Hapus ${m.name}`}
+                                      title="Hapus"
+                                      onClick={() => setMasterDeleting({ kind: "category", item: m })}
+                                      className="p-1.5 rounded-md border border-rose-500/30 bg-rose-500/5 hover:bg-rose-500/10 text-rose-600"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-border bg-card shadow-sm overflow-hidden">
+                  <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-border">
+                    <div>
+                      <h2 className="text-sm font-bold text-foreground flex items-center gap-2">
+                        <Ruler className="h-4 w-4 text-emerald-600" />
+                        Satuan Kemasan
+                      </h2>
+                      <p className="text-[11px] text-muted-foreground">Pilihan satuan dasar & kemasan (tablet, strip, box, dst).</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openMasterForm("unit")}
+                      disabled={Boolean(masterLoadError)}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold shadow-sm whitespace-nowrap"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Tambah Satuan
+                    </button>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-muted/50 border-b border-border text-muted-foreground uppercase text-[10px] font-bold tracking-wider">
+                        <tr>
+                          <th className="px-4 py-2.5">Nama</th>
+                          <th className="px-4 py-2.5 text-right">Dipakai</th>
+                          <th className="px-4 py-2.5">Status</th>
+                          <th className="px-4 py-2.5 text-right">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {units.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">
+                              Belum ada data.
+                            </td>
+                          </tr>
+                        ) : (
+                          units.map((m) => {
+                            const used = masterUsage.unit[m.name.toUpperCase()] || 0;
+                            return (
+                              <tr key={m.id} className={`hover:bg-muted/20 ${m.is_active ? "" : "opacity-60"}`}>
+                                <td className="px-4 py-2.5 align-top">
+                                  <div className="font-semibold text-foreground font-mono">{m.name}</div>
+                                  {m.description && (
+                                    <div className="text-[11px] text-muted-foreground">{m.description}</div>
+                                  )}
+                                </td>
+                                <td className="px-4 py-2.5 align-top text-right font-mono text-muted-foreground whitespace-nowrap">
+                                  {used} obat
+                                </td>
+                                <td className="px-4 py-2.5 align-top">
+                                  <span
+                                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                      m.is_active
+                                        ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                                        : "bg-rose-500/10 text-rose-600"
+                                    }`}
+                                  >
+                                    {m.is_active ? "Aktif" : "Nonaktif"}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-2.5 align-top text-right">
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      aria-label={`Edit ${m.name}`}
+                                      title="Edit"
+                                      onClick={() => openMasterForm("unit", m)}
+                                      className="p-1.5 rounded-md border border-border bg-background hover:bg-muted"
+                                    >
+                                      <Pencil className="h-3.5 w-3.5 text-sky-600" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`${m.is_active ? "Nonaktifkan" : "Aktifkan"} ${m.name}`}
+                                      title={m.is_active ? "Nonaktifkan" : "Aktifkan"}
+                                      onClick={() => handleToggleMaster("unit", m)}
+                                      className={`p-1.5 rounded-md border ${
+                                        m.is_active
+                                          ? "border-amber-500/30 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10"
+                                          : "border-emerald-500/30 text-emerald-600 hover:bg-emerald-500/10"
+                                      }`}
+                                    >
+                                      <Power className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`Hapus ${m.name}`}
+                                      title="Hapus"
+                                      onClick={() => setMasterDeleting({ kind: "unit", item: m })}
+                                      className="p-1.5 rounded-md border border-rose-500/30 bg-rose-500/5 hover:bg-rose-500/10 text-rose-600"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Kategori atau satuan yang masih dipakai obat tidak bisa dihapus, cukup dinonaktifkan agar tidak muncul
+                di pilihan. Mengganti nama kategori otomatis ikut mengganti kategori pada obat yang memakainya.
+              </p>
             </div>
           )}
 
@@ -2315,7 +2735,7 @@ export default function AdminDashboardPage() {
                     onChange={(e) => setNewCategory(e.target.value)}
                     className="w-full h-9 px-2.5 rounded-lg border border-input bg-background text-xs"
                   >
-                    {CATEGORIES.map((c) => (
+                    {categoryOptions.map((c) => (
                       <option key={c} value={c}>
                         {c}
                       </option>
@@ -2324,20 +2744,24 @@ export default function AdminDashboardPage() {
                 </div>
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-foreground">Satuan Dasar</label>
-                  <input
-                    type="text"
+                  <select
                     required
                     value={newBaseUnit}
                     onChange={(e) => {
-                      const val = e.target.value.toUpperCase();
+                      const val = e.target.value;
                       setNewBaseUnit(val);
                       setNewUnits((prev) =>
                         prev.map((u) => (u.is_base_unit ? { ...u, unit_name: val } : u))
                       );
                     }}
-                    placeholder="TABLET / KAPSUL / BOTOL"
-                    className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs font-mono uppercase"
-                  />
+                    className="w-full h-9 px-2.5 rounded-lg border border-input bg-background text-xs font-mono"
+                  >
+                    {(unitOptions.includes(newBaseUnit) ? unitOptions : [newBaseUnit, ...unitOptions]).map((u) => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-foreground">Min Buffer Alert</label>
@@ -2381,18 +2805,26 @@ export default function AdminDashboardPage() {
                     >
                       <div className="col-span-4">
                         <label className="text-[10px] text-muted-foreground block">Nama Satuan</label>
-                        <input
-                          type="text"
+                        <select
                           required
+                          disabled={unit.is_base_unit}
                           value={unit.unit_name}
                           onChange={(e) => {
-                            const val = e.target.value.toUpperCase();
+                            const val = e.target.value;
                             setNewUnits((prev) =>
                               prev.map((u, i) => (i === idx ? { ...u, unit_name: val } : u))
                             );
                           }}
-                          className="w-full h-8 px-2 rounded border border-input bg-background text-xs font-mono uppercase"
-                        />
+                          className="w-full h-8 px-1.5 rounded border border-input bg-background text-xs font-mono disabled:opacity-60"
+                        >
+                          {(unitOptions.includes(unit.unit_name) ? unitOptions : [unit.unit_name, ...unitOptions]).map(
+                            (u) => (
+                              <option key={u} value={u}>
+                                {u}
+                              </option>
+                            )
+                          )}
+                        </select>
                       </div>
                       <div className="col-span-3">
                         <label className="text-[10px] text-muted-foreground block">
@@ -2564,7 +2996,7 @@ export default function AdminDashboardPage() {
                     onChange={(e) => setEditCategory(e.target.value)}
                     className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
                   >
-                    {(CATEGORIES.includes(editCategory) ? CATEGORIES : [editCategory, ...CATEGORIES]).map((c) => (
+                    {(categoryOptions.includes(editCategory) ? categoryOptions : [editCategory, ...categoryOptions]).map((c) => (
                       <option key={c} value={c}>
                         {c}
                       </option>
@@ -2587,11 +3019,12 @@ export default function AdminDashboardPage() {
               </div>
 
               <div className="space-y-2 pt-2 border-t border-border">
-                <div className="text-xs font-bold text-foreground">Harga jual per satuan</div>
+                <div className="text-xs font-bold text-foreground">Satuan &amp; harga jual</div>
                 {editingProduct.units.map((u) => (
                   <div key={u.id} className="flex items-center gap-3">
                     <label htmlFor={`edit-price-${u.id}`} className="w-32 text-xs text-muted-foreground">
                       {u.unit_name} <span className="font-mono">(&times;{u.conversion_factor})</span>
+                      {u.is_base_unit && <span className="block text-[10px] text-emerald-600">satuan dasar</span>}
                     </label>
                     <div className="relative flex-1">
                       <span className="absolute left-2.5 top-2 text-[11px] text-muted-foreground">Rp</span>
@@ -2607,8 +3040,83 @@ export default function AdminDashboardPage() {
                         className="w-full h-8 pl-8 pr-2.5 rounded border border-input bg-background text-xs font-mono"
                       />
                     </div>
+                    <button
+                      type="button"
+                      aria-label={`Hapus satuan ${u.unit_name}`}
+                      title={u.is_base_unit ? "Satuan dasar tidak bisa dihapus" : `Hapus satuan ${u.unit_name}`}
+                      disabled={u.is_base_unit || submitting}
+                      onClick={() => handleDeleteProductUnit(u.id, u.unit_name)}
+                      className="p-1.5 rounded-md text-muted-foreground hover:text-rose-600 hover:bg-rose-500/10 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 ))}
+
+                {/* Tambah satuan kemasan baru */}
+                <div className="grid grid-cols-12 gap-2 items-end p-2.5 rounded-lg border border-dashed border-border bg-muted/20">
+                  <div className="col-span-4 space-y-1">
+                    <label htmlFor="new-prod-unit" className="text-[10px] text-muted-foreground block">
+                      Satuan baru
+                    </label>
+                    <select
+                      id="new-prod-unit"
+                      value={newProdUnitName}
+                      onChange={(e) => setNewProdUnitName(e.target.value)}
+                      className="w-full h-8 px-1.5 rounded border border-input bg-background text-xs font-mono"
+                    >
+                      <option value="">Pilih...</option>
+                      {unitOptions
+                        .filter((name) => !editingProduct.units.some((u) => u.unit_name.toUpperCase() === name))
+                        .map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div className="col-span-3 space-y-1">
+                    <label htmlFor="new-prod-factor" className="text-[10px] text-muted-foreground block">
+                      Isi ({editingProduct.base_unit})
+                    </label>
+                    <input
+                      id="new-prod-factor"
+                      type="number"
+                      min="2"
+                      value={newProdUnitFactor}
+                      onChange={(e) => setNewProdUnitFactor(Math.max(1, parseInt(e.target.value) || 1))}
+                      className="w-full h-8 px-2 rounded border border-input bg-background text-xs font-mono"
+                    />
+                  </div>
+                  <div className="col-span-3 space-y-1">
+                    <label htmlFor="new-prod-price" className="text-[10px] text-muted-foreground block">
+                      Harga (Rp)
+                    </label>
+                    <input
+                      id="new-prod-price"
+                      type="number"
+                      min="0"
+                      value={newProdUnitPrice}
+                      onChange={(e) => setNewProdUnitPrice(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full h-8 px-2 rounded border border-input bg-background text-xs font-mono"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <button
+                      type="button"
+                      onClick={handleAddProductUnit}
+                      disabled={!newProdUnitName || submitting}
+                      className="w-full h-8 inline-flex items-center justify-center gap-1 rounded bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[11px] font-bold"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Tambah
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[10px] text-muted-foreground">
+                  Tambah/hapus satuan langsung tersimpan. Perubahan nama, kategori, dan harga tersimpan saat menekan
+                  &ldquo;Simpan Perubahan&rdquo;.
+                </p>
               </div>
 
               <div className="flex justify-end gap-2 pt-3 border-t border-border">
@@ -2672,6 +3180,131 @@ export default function AdminDashboardPage() {
                 className="h-9 px-5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-xs font-bold"
               >
                 {submitting ? "Menghapus..." : "Hapus Obat"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL: TAMBAH / EDIT KATEGORI ATAU SATUAN
+          ===================================================================== */}
+      {masterForm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-border bg-card shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border bg-muted/30">
+              <h3 className="text-sm font-bold text-foreground">
+                {masterForm.item ? "Edit" : "Tambah"} {MASTER_LABEL[masterForm.kind]}
+              </h3>
+              <button
+                type="button"
+                aria-label="Tutup"
+                onClick={() => setMasterForm(null)}
+                className="p-1 rounded-lg text-muted-foreground hover:bg-muted"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveMaster} className="p-5 space-y-3.5">
+              <div className="space-y-1">
+                <label htmlFor="master-name" className="text-xs font-semibold text-foreground">
+                  Nama {MASTER_LABEL[masterForm.kind].toLowerCase()}
+                </label>
+                <input
+                  id="master-name"
+                  type="text"
+                  required
+                  value={masterForm.name}
+                  onChange={(e) => setMasterForm((f) => (f ? { ...f, name: e.target.value } : f))}
+                  placeholder={masterForm.kind === "unit" ? "Contoh: TABLET" : "Contoh: Obat Lambung"}
+                  className={`w-full h-9 px-3 rounded-lg border border-input bg-background text-xs ${
+                    masterForm.kind === "unit" ? "font-mono uppercase" : ""
+                  }`}
+                />
+                {masterForm.kind === "unit" &&
+                  masterForm.item &&
+                  (masterUsage.unit[masterForm.item.name.toUpperCase()] || 0) > 0 && (
+                    <p className="text-[10px] text-amber-700 dark:text-amber-400">
+                      Satuan ini dipakai obat, jadi namanya tidak bisa diganti. Keterangan tetap bisa diubah.
+                    </p>
+                  )}
+                {masterForm.kind === "category" &&
+                  masterForm.item &&
+                  (masterUsage.category[masterForm.item.name] || 0) > 0 && (
+                    <p className="text-[10px] text-muted-foreground">
+                      Mengganti nama juga mengganti kategori pada {masterUsage.category[masterForm.item.name]} obat
+                      yang memakainya.
+                    </p>
+                  )}
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="master-desc" className="text-xs font-semibold text-foreground">
+                  Keterangan <span className="font-normal text-muted-foreground">(opsional)</span>
+                </label>
+                <input
+                  id="master-desc"
+                  type="text"
+                  value={masterForm.description}
+                  onChange={(e) => setMasterForm((f) => (f ? { ...f, description: e.target.value } : f))}
+                  className="w-full h-9 px-3 rounded-lg border border-input bg-background text-xs"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-3 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setMasterForm(null)}
+                  className="h-9 px-4 rounded-lg border border-input text-xs font-semibold text-muted-foreground hover:bg-muted"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="h-9 px-5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold"
+                >
+                  {submitting ? "Menyimpan..." : "Simpan"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {masterDeleting && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4">
+          <div
+            role="alertdialog"
+            aria-labelledby="del-master-title"
+            className="w-full max-w-sm rounded-2xl border border-border bg-card shadow-2xl p-6 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="h-10 w-10 shrink-0 rounded-full bg-rose-500/10 text-rose-600 flex items-center justify-center">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 id="del-master-title" className="text-sm font-bold text-foreground">
+                  Hapus {MASTER_LABEL[masterDeleting.kind].toLowerCase()} {masterDeleting.item.name}?
+                </h3>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Data dihapus permanen. Jika masih dipakai obat, penghapusan akan ditolak; nonaktifkan saja.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setMasterDeleting(null)}
+                className="h-9 px-4 rounded-lg border border-input text-xs font-semibold text-muted-foreground hover:bg-muted"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteMaster}
+                disabled={submitting}
+                className="h-9 px-5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-xs font-bold"
+              >
+                {submitting ? "Menghapus..." : "Hapus"}
               </button>
             </div>
           </div>

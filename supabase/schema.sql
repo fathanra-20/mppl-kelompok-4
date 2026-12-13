@@ -6,6 +6,7 @@
 --   1. supabase/schema.sql                  <- file ini (tabel inti + data contoh)
 --   2. supabase/migration_v2_auth_admin.sql (akun staf, kolom kasir, RPC v2, RLS)
 --   3. supabase/migration_v3_supplier.sql   (data master supplier)
+--   4. supabase/migration_v4_kategori_satuan.sql (data master kategori & satuan)
 --
 -- PERINGATAN: file ini diawali DROP TABLE. Menjalankannya ulang akan MENGHAPUS
 -- seluruh data produk, batch, transaksi, dan mutasi stok. Untuk database yang

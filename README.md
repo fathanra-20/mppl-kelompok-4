@@ -24,7 +24,7 @@ Aplikasi kasir (POS) dan manajemen stok apotek berbasis web, dengan pengeluaran 
 | `/login` | semua | Masuk dengan akun staf |
 | `/` Kasir (POS) | semua role | Cari obat, keranjang multi-satuan, obat racikan, bayar Tunai / QRIS / Transfer, cetak struk |
 | `/inventory` Inventaris | semua role | Stok per batch, urutan FEFO, penanda obat hampir/sudah kedaluwarsa |
-| `/admin` Panel Admin | ADMIN, APOTEKER | Ringkasan KPI, kelola obat (tambah, **edit**, **hapus**, restok, stock opname), **kelola supplier**, **laporan penjualan per periode + ekspor Excel**, riwayat transaksi, log mutasi stok, manajemen staf (khusus ADMIN) |
+| `/admin` Panel Admin | ADMIN, APOTEKER | Ringkasan KPI, kelola obat (tambah, **edit**, **hapus**, restok, stock opname), **kelola supplier**, **kategori & satuan**, **laporan penjualan per periode + ekspor Excel**, riwayat transaksi, log mutasi stok, manajemen staf (khusus ADMIN) |
 
 Catatan:
 - **Hapus obat** bersifat arsip (`is_active = false`): obat hilang dari Kasir & Inventaris, tetapi
@@ -35,6 +35,10 @@ Catatan:
 - **Supplier** (PBF / distributor) bisa ditambah, diedit, dinonaktifkan, dan dihapus. Saat restok
   batch, supplier bisa dipilih dan namanya tercatat di log mutasi stok. Supplier yang sudah pernah
   memasok batch tidak bisa dihapus permanen, cukup dinonaktifkan.
+- **Kategori obat & satuan kemasan** dikelola di tab *Kategori & Satuan* (tambah, edit,
+  nonaktifkan, hapus) dan menjadi pilihan di form obat. Kategori/satuan yang masih dipakai obat
+  tidak bisa dihapus; mengganti nama kategori ikut mengganti kategori obat yang memakainya.
+  Pada *Edit Obat*, satuan kemasan (mis. BOX) bisa ditambah atau dihapus; satuan dasar tetap dikunci.
 - **Laporan penjualan** bisa difilter per tanggal (hari ini, 7 hari, bulan ini, bulan lalu, atau
   rentang bebas) dan diekspor ke file Excel (`.xlsx`) berisi 3 sheet: Ringkasan, Detail Transaksi,
   dan Item Terlaris.
@@ -58,6 +62,8 @@ yang disimpan di `localStorage` browser. Untuk mengulang data demo dari awal, ha
    2. `supabase/migration_v2_auth_admin.sql` — tabel akun staf, kolom kasir, fungsi checkout v2,
       dan aturan akses (RLS). Aman dijalankan ulang.
    3. `supabase/migration_v3_supplier.sql` — tabel supplier dan relasi batch ke supplier.
+      Aman dijalankan ulang.
+   4. `supabase/migration_v4_kategori_satuan.sql` — tabel kategori obat dan satuan kemasan.
       Aman dijalankan ulang.
 3. Salin `.env.example` menjadi **`.env.local`**, lalu isi dari menu *Project Settings → API*:
    ```

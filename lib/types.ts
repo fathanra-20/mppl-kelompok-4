@@ -202,3 +202,23 @@ export interface SupplierInput {
   address?: string;
   notes?: string;
 }
+
+/** Data master sederhana: kategori obat & satuan kemasan */
+export interface MasterItem {
+  id: number;
+  name: string;
+  description?: string | null;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface MasterItemInput {
+  name: string;
+  description?: string;
+}
+
+export interface AddProductUnitPayload {
+  unit_name: string;
+  conversion_factor: number;
+  price: number;
+}
