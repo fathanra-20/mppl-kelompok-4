@@ -24,7 +24,7 @@ Aplikasi kasir (POS) dan manajemen stok apotek berbasis web, dengan pengeluaran 
 | `/login` | semua | Masuk dengan akun staf |
 | `/` Kasir (POS) | semua role | Cari obat, keranjang multi-satuan, obat racikan, bayar Tunai / QRIS / Transfer, cetak struk |
 | `/inventory` Inventaris | semua role | Stok per batch, urutan FEFO, penanda obat hampir/sudah kedaluwarsa |
-| `/admin` Panel Admin | ADMIN, APOTEKER | Ringkasan KPI, kelola obat (tambah, **edit**, **hapus**, restok, stock opname), **laporan penjualan per periode + ekspor CSV**, riwayat transaksi, log mutasi stok, manajemen staf (khusus ADMIN) |
+| `/admin` Panel Admin | ADMIN, APOTEKER | Ringkasan KPI, kelola obat (tambah, **edit**, **hapus**, restok, stock opname), **laporan penjualan per periode + ekspor Excel**, riwayat transaksi, log mutasi stok, manajemen staf (khusus ADMIN) |
 
 Catatan:
 - **Hapus obat** bersifat arsip (`is_active = false`): obat hilang dari Kasir & Inventaris, tetapi
@@ -33,7 +33,8 @@ Catatan:
 - **Edit obat** mengubah nama, kategori, stok minimum, dan harga per satuan. SKU, satuan dasar,
   dan faktor konversi dikunci karena sudah dipakai oleh batch dan transaksi.
 - **Laporan penjualan** bisa difilter per tanggal (hari ini, 7 hari, bulan ini, bulan lalu, atau
-  rentang bebas) dan diekspor ke CSV berpemisah `;` yang langsung terbuka rapi di Excel.
+  rentang bebas) dan diekspor ke file Excel (`.xlsx`) berisi 3 sheet: Ringkasan, Detail Transaksi,
+  dan Item Terlaris.
 
 ## Cara Menjalankan
 

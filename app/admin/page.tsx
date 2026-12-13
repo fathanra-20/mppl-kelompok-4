@@ -88,15 +88,7 @@ function formatDateID(dateKey: string): string {
   });
 }
 
-function csvCell(value: string | number): string {
-  const text = String(value ?? "");
-  return /[";\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-}
-
-function downloadCsv(filename: string, rows: Array<Array<string | number>>): void {
-  // Pemisah ";" agar langsung terbaca rapi di Excel berlokal Indonesia
-  const content = "\uFEFF" + rows.map((r) => r.map(csvCell).join(";")).join("\r\n");
-  const blob = new Blob([content], { type: "text/csv;charset=utf-8" });
+function downloadBlob(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -463,39 +455,134 @@ export default function AdminDashboardPage() {
     }
   };
 
-  const handleExportReportCsv = () => {
-    const r = salesReport;
-    const rows: Array<Array<string | number>> = [
-      ["Laporan Penjualan SIMA Apotek"],
-      ["Periode", `${r.from} s.d. ${r.to}`],
-      ["Total Omzet", r.revenue],
-      ["Jumlah Transaksi", r.count],
-      ["Rata-rata per Transaksi", r.average],
-      [],
-      ["Tanggal", "Jam", "No. Invoice", "Pelanggan", "Kasir", "Metode Bayar", "Jenis Item", "Nama Item", "Qty", "Satuan", "Harga Satuan", "Subtotal", "Total Transaksi"],
-    ];
-    for (const tx of r.transactions) {
-      const d = new Date(tx.created_at);
-      const items = tx.items && tx.items.length > 0 ? tx.items : [null];
-      items.forEach((item, idx) => {
-        rows.push([
-          toLocalDateKey(d),
-          d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }),
-          tx.invoice_number,
-          tx.customer_name,
-          tx.cashier_name || "-",
-          tx.payment_method,
-          item?.item_type || "-",
-          item?.item_name || "-",
-          item?.quantity ?? "",
-          item?.unit_name || "",
-          item?.unit_price ?? "",
-          item?.subtotal ?? "",
-          idx === 0 ? tx.total_amount : "",
-        ]);
+  const [exporting, setExporting] = useState(false);
+
+  const handleExportReportExcel = async () => {
+    setExporting(true);
+    try {
+      // Dimuat saat dibutuhkan saja agar tidak membebani halaman admin
+      const ExcelJS = (await import("exceljs")).default;
+      const r = salesReport;
+      const wb = new ExcelJS.Workbook();
+      wb.creator = "SIMA Apotek";
+      wb.created = new Date();
+
+      const RUPIAH = '"Rp" #,##0';
+      const headerFill = {
+        type: "pattern" as const,
+        pattern: "solid" as const,
+        fgColor: { argb: "FF059669" },
+      };
+      const styleHeader = (row: { eachCell: (cb: (cell: any) => void) => void }) => {
+        row.eachCell((cell) => {
+          cell.font = { bold: true, color: { argb: "FFFFFFFF" } };
+          cell.fill = headerFill;
+          cell.alignment = { vertical: "middle" };
+        });
+      };
+
+      // Sheet 1: Ringkasan
+      const ws1 = wb.addWorksheet("Ringkasan");
+      ws1.columns = [{ width: 28 }, { width: 18 }, { width: 20 }, { width: 10 }];
+      ws1.addRow(["Laporan Penjualan SIMA Apotek"]).font = { bold: true, size: 14 };
+      ws1.addRow(["Periode", `${formatDateID(r.from)} s.d. ${formatDateID(r.to)}`]);
+      ws1.addRow(["Dicetak oleh", currentUser?.full_name || "-"]);
+      ws1.addRow([]);
+      ws1.addRow(["Total omzet", r.revenue]).getCell(2).numFmt = RUPIAH;
+      ws1.addRow(["Jumlah transaksi", r.count]);
+      ws1.addRow(["Rata-rata per transaksi", r.average]).getCell(2).numFmt = RUPIAH;
+      ws1.addRow(["Racikan terjual", r.racikanCount]);
+      ws1.addRow([]);
+
+      styleHeader(ws1.addRow(["Tanggal", "Transaksi", "Omzet"]));
+      for (const d of r.daily) {
+        ws1.addRow([formatDateID(d.date), d.count, d.revenue]).getCell(3).numFmt = RUPIAH;
+      }
+      ws1.addRow([]);
+
+      styleHeader(ws1.addRow(["Metode pembayaran", "Transaksi", "Nominal", "Porsi"]));
+      for (const pm of r.payments) {
+        const row = ws1.addRow([pm.method, pm.count, pm.amount, pm.pct / 100]);
+        row.getCell(3).numFmt = RUPIAH;
+        row.getCell(4).numFmt = "0%";
+      }
+
+      // Sheet 2: Detail transaksi (satu baris per item)
+      const ws2 = wb.addWorksheet("Detail Transaksi");
+      ws2.columns = [
+        { header: "Tanggal", key: "date", width: 12 },
+        { header: "Jam", key: "time", width: 8 },
+        { header: "No. Invoice", key: "invoice", width: 22 },
+        { header: "Pelanggan", key: "customer", width: 22 },
+        { header: "Kasir", key: "cashier", width: 20 },
+        { header: "Metode Bayar", key: "method", width: 13 },
+        { header: "Jenis Item", key: "type", width: 11 },
+        { header: "Nama Item", key: "item", width: 28 },
+        { header: "Qty", key: "qty", width: 6 },
+        { header: "Satuan", key: "unit", width: 10 },
+        { header: "Harga Satuan", key: "price", width: 14, style: { numFmt: RUPIAH } },
+        { header: "Subtotal", key: "subtotal", width: 14, style: { numFmt: RUPIAH } },
+        { header: "Total Transaksi", key: "total", width: 15, style: { numFmt: RUPIAH } },
+      ];
+      styleHeader(ws2.getRow(1));
+      ws2.views = [{ state: "frozen", ySplit: 1 }];
+      for (const tx of r.transactions) {
+        const d = new Date(tx.created_at);
+        const items = tx.items && tx.items.length > 0 ? tx.items : [null];
+        items.forEach((item, idx) => {
+          ws2.addRow({
+            date: d,
+            time: d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }),
+            invoice: tx.invoice_number,
+            customer: tx.customer_name,
+            cashier: tx.cashier_name || "-",
+            method: tx.payment_method,
+            type: item?.item_type || "-",
+            item: item?.item_name || "-",
+            qty: item?.quantity ?? null,
+            unit: item?.unit_name || "",
+            price: item?.unit_price ?? null,
+            subtotal: item?.subtotal ?? null,
+            total: idx === 0 ? tx.total_amount : null,
+          }).getCell("date").numFmt = "dd/mm/yyyy";
+        });
+      }
+      const totalRow = ws2.addRow({ item: "TOTAL", total: r.revenue });
+      totalRow.font = { bold: true };
+      ws2.autoFilter = { from: "A1", to: "M1" };
+
+      // Sheet 3: Item terlaris
+      const ws3 = wb.addWorksheet("Item Terlaris");
+      ws3.columns = [
+        { header: "No", key: "no", width: 5 },
+        { header: "Nama Item", key: "name", width: 30 },
+        { header: "Jenis", key: "type", width: 11 },
+        { header: "Jumlah Terjual", key: "qty", width: 24 },
+        { header: "Omzet", key: "revenue", width: 15, style: { numFmt: RUPIAH } },
+      ];
+      styleHeader(ws3.getRow(1));
+      r.topProducts.forEach((tp, idx) => {
+        ws3.addRow({
+          no: idx + 1,
+          name: tp.name,
+          type: tp.type === "RACIKAN" ? "Racikan" : "Standar",
+          qty: Object.entries(tp.qtyByUnit)
+            .map(([unit, qty]) => `${qty} ${unit}`)
+            .join(", "),
+          revenue: tp.revenue,
+        });
       });
+
+      const buffer = await wb.xlsx.writeBuffer();
+      downloadBlob(
+        `laporan-penjualan_${r.from}_${r.to}.xlsx`,
+        new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" })
+      );
+    } catch (err: unknown) {
+      showToast("error", err instanceof Error ? err.message : "Gagal membuat file Excel.");
+    } finally {
+      setExporting(false);
     }
-    downloadCsv(`laporan-penjualan_${r.from}_${r.to}.csv`, rows);
   };
 
   // ============================================================================
@@ -1426,12 +1513,12 @@ export default function AdminDashboardPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={handleExportReportCsv}
-                  disabled={salesReport.count === 0}
+                  onClick={handleExportReportExcel}
+                  disabled={salesReport.count === 0 || exporting}
                   className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold shadow-sm"
                 >
                   <Download className="h-4 w-4" />
-                  Ekspor CSV (Excel)
+                  {exporting ? "Menyiapkan file..." : "Ekspor Excel (.xlsx)"}
                 </button>
               </div>
 
